@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// the engine reads FFMPEG_PATH once, when it loads: an ffmpeg that isn't there, for this test's process only
+// the engine reads FFMPEG_PATH when it reaches for ffmpeg: an ffmpeg that isn't there, for this test's process only
 process.env.FFMPEG_PATH = path.join(os.tmpdir(), 'no-such-ffmpeg-' + process.pid);
 const { Project } = await import('./project.js');
 

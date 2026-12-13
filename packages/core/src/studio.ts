@@ -4,17 +4,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCatalog, PROVIDERS, type ProviderSpec } from '@frametell/models';
 import { bundledSample, ELEVENLABS_DEFAULT_VOICES, ElevenLabsError, elevenLabsTts, listElevenLabsVoices, volcengineTts, VoiceNotFound, VOLCENGINE_VOICES } from '@frametell/voice';
-import { BRAND_DIR, Project, STYLES, cleanBrand, cleanCredits, cleanLook, openProjectFile, writeIn, type OpenFile, type Renderer, type Timeline } from '@frametell/agent';
+import { BRAND_DIR, Project, cleanBrand, cleanCredits, cleanLook, openProjectFile, writeIn, type OpenFile, type Renderer, type Timeline } from '@frametell/agent';
 import { linkProject } from '@frametell/engine/tools/project.mjs';
-import { DATA_DIR, configFile, patchConfig, publicConfig, type ConfigStore } from './config.js';
+import { DATA_DIR, configFile, patchConfig, projectsDirOf, publicConfig, type ConfigStore } from './config.js';
 import { FIRST_PAGE_WAIT_MS, Projects } from './runner.js';
 import { checkEnv } from './env.js';
 import { applyProxy } from './net.js';
 import { attach, cleanRefs } from './refs.js';
 import { addAsset, listAssets, prepareAsset, removeAsset, updateAsset, type NewUserAsset } from './assets.js';
 import { USER_ASSETS_MAX, type UserAsset } from '@frametell/agent';
-import type { UserRef, EnvCheck, LoggedEvent, ModelInfo, NewProjectInput, ProjectMeta, ProjectSummary, PublicSettings, SettingsPatch, StyleInfo, Voice, VoicesView } from './types.js';
+import type { UserRef, EnvCheck, FolderTidy, IdeasInput, IdeasView, LoggedEvent, ModelInfo, NewProjectInput, ProjectMeta, ProjectSummary, PublicSettings, SettingsPatch, StyleInfo, Voice, VoicesView } from './types.js';
 import { resolveLocale, tr } from './i18n.js';
+import { styleCatalog } from './styles.js';
+import { generateIdeas } from './ideas.js';
 import { EditRefused, commitVersion, draftPages, dropDraft, editFile, editMessage, filmPages, listVersions, pageView, putPage, restoreVersion, saveDraft, type FilmVersion, type PageSource } from './edit.js';
 
 export interface MaterialFile { name: string; data: Uint8Array }
@@ -36,7 +38,8 @@ function elevenLabsVoices(key: string): Promise<Voice[]> {
 }
 
 export interface StudioOptions {
-  /** where projects (<dataDir>/projects) and voice samples live; by default ~/.frametell, or FRAMETELL_HOME */
+  /** where settings, projects (<dataDir>/projects, unless the user chose a working folder) and voice samples live;
+   *  by default ~/.frametell, or FRAMETELL_HOME */
   dataDir?: string;
   /**
    * where settings come from; by default <dataDir>/config.json. A host serving several people from one process gives
@@ -89,6 +92,13 @@ export interface StudioOptions {
   brand?: boolean;
 }
 
+/** a folder moved: renamed, or copied and removed when the two are on different disks (links stay links) */
+function movePath(from: string, to: string) {
+  try { fs.renameSync(from, to); return; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e; }
+  fs.cpSync(from, to, { recursive: true, force: false, errorOnExist: true, preserveTimestamps: true, verbatimSymlinks: true });
+  fs.rmSync(from, { recursive: true, force: true });
+}
+
 export class Studio {
   readonly dataDir: string;
   private config: ConfigStore;
@@ -99,30 +109,92 @@ export class Studio {
     this.dataDir = o.dataDir ?? DATA_DIR;
     this.config = o.config ?? configFile(this.dataDir);
     this.brands = o.brand === true;
-    this.store = new Projects(path.join(this.dataDir, 'projects'), this.config, o.renderer, o.review, o.onEvent, { localFiles: o.localFiles ?? true, web: o.web ?? true }, { waitMs: o.firstPageWaitMs ?? FIRST_PAGE_WAIT_MS, here: o.goOnHere ?? true, pageChecks: o.pageChecks, storyboardMs: o.storyboardWaitMs });
-    applyProxy(this.config.load().proxy);
+    const cfg = this.config.load();
+    this.store = new Projects(projectsDirOf(cfg, this.dataDir), this.config, o.renderer, o.review, o.onEvent, { localFiles: o.localFiles ?? true, web: o.web ?? true }, { waitMs: o.firstPageWaitMs ?? FIRST_PAGE_WAIT_MS, here: o.goOnHere ?? true, pageChecks: o.pageChecks, storyboardMs: o.storyboardWaitMs });
+    applyProxy(cfg.proxy);
     // every project reaches the engine through links; point them at this install (it may have moved, or been renamed)
-    if (o.linkProjects !== false) try { for (const id of fs.readdirSync(this.store.root)) { try { linkProject(this.store.dir(id)); } catch {} } } catch {}
+    if (o.linkProjects !== false) try { for (const id of this.store.ids()) { try { linkProject(this.store.dir(id)); } catch {} } } catch {}
   }
 
   /** the directory holding this Studio's projects */
   get projectsDir() { return this.store.root; }
+  /** the folder one film is kept in (its day and title, not its id) */
+  projectDir(id: string) {
+    try { if (/^[\w-]+$/.test(id)) { this.store.read(id); return this.store.dir(id); } } catch {}
+    throw new Error(tr('项目不存在', 'Project not found'));
+  }
+  /** rename the folders of films made before readable names to the day and title; a film being made is left alone */
+  tidyFolders(): FolderTidy { return this.store.tidyFolders(); }
   /** the folder exports are also copied into, when the user chose one */
   get exportDir() { return this.config.load().exportDir; }
 
   // ── settings and environment ──
-  settings(): PublicSettings { return publicConfig(this.config.load()); }
+  settings(): PublicSettings { return publicConfig(this.config.load(), this.dataDir); }
   updateSettings(patch: SettingsPatch): PublicSettings {
-    const next = patchConfig(this.config.load(), patch);
-    this.config.save(next);
+    const cfg = this.config.load();
+    const next = patchConfig(cfg, patch);
+    let moved = false;
+    if (patch.workDir !== undefined) { this.rework(next.workDir ?? path.join(this.dataDir, 'projects')); moved = true; }
+    try { this.config.save(next); } catch (e) {
+      // the films went to the new folder but the setting did not stick: put them back where they were
+      if (moved) { try { this.rework(cfg.workDir ?? path.join(this.dataDir, 'projects')); } catch {} }
+      throw e;
+    }
     applyProxy(next.proxy);
-    return publicConfig(next);
+    return publicConfig(next, this.dataDir);
+  }
+
+  /**
+   * Move the films into another working folder and point the Studio at it. Refused while a film is being made (this
+   * process's or another's), and when the new folder already holds a film of the same name, so nothing is overwritten;
+   * a move that fails halfway is undone. Two disks are crossed by copying and removing (a symlinked film keeps its links).
+   */
+  private rework(to: string) {
+    const from = path.resolve(this.store.root), dst = path.resolve(to);
+    // the same folder reached by another name (a link, a different case): nothing to move
+    const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+    const realFrom = real(from), realTo = real(dst);
+    if (realFrom === realTo) return;
+    const busy = this.store.list().filter((p) => p.status === 'running' || p.status === 'awaiting_approval');
+    if (busy.length) throw new Error(tr('有作品正在制作，先停下再换工作目录', 'A film is being made. Stop it before changing the working folder'));
+    if (realTo.startsWith(realFrom + path.sep)) throw new Error(tr('工作目录不能设在当前的作品目录里面，换一个文件夹', 'The working folder cannot sit inside the current one. Choose another folder'));
+    const films = fs.existsSync(from) ? fs.readdirSync(from).filter((n) => { try { return fs.statSync(path.join(from, n)).isDirectory() && fs.existsSync(path.join(from, n, '.studio', 'project.json')); } catch { return false; } }) : [];
+    try { fs.mkdirSync(dst, { recursive: true }); } catch (e) {
+      throw new Error(tr(`新工作目录建不起来：${(e as Error).message}`, `The new working folder could not be made: ${(e as Error).message}`));
+    }
+    const clashes = films.filter((n) => fs.existsSync(path.join(dst, n)));
+    if (clashes.length) throw new Error(tr(`新目录里已经有同名的作品：${clashes.slice(0, 3).join('、')}。换一个目录`, `The new folder already holds ${clashes.slice(0, 3).join(', ')}. Choose another folder`));
+    const moved: { from: string; to: string }[] = [];
+    try {
+      for (const n of films) {
+        const src = path.join(from, n), out = path.join(dst, n);
+        try { movePath(src, out); } catch (e) {
+          // a copy that stopped halfway left the film whole where it was and a partial copy here: clear the copy
+          if (fs.existsSync(src)) try { fs.rmSync(out, { recursive: true, force: true }); } catch {}
+          throw e;
+        }
+        moved.push({ from: src, to: out });
+      }
+    } catch (e) {
+      for (const m of moved.reverse()) { try { movePath(m.to, m.from); } catch {} }
+      throw new Error(tr(`作品没能全部搬过去：${(e as Error).message}`, `The films could not all be moved: ${(e as Error).message}`));
+    }
+    this.store.rehome(dst);
+    // a film reaches the engine through links: point them at this install (a move to another disk copied them)
+    for (const n of films) { try { linkProject(path.join(dst, n)); } catch {} }
   }
   env(): EnvCheck[] { return checkEnv(); }
-  styles(): StyleInfo[] { return STYLES; }
+  /** the built-in styles and every style pack shipped with the engine (see styles.ts) */
+  styles(): StyleInfo[] { return styleCatalog(); }
 
   /** the providers Studio offers, in the order it shows them (the user's own endpoints come from settings) */
   providers(): ProviderSpec[] { return PROVIDERS; }
+
+  /**
+   * A few topics for the new-video box, from the user's own model: one short session with no tools, so the box is never
+   * blank and the first sentence is a choice. Nothing is written; a film is only made when the user starts one.
+   */
+  ideas(input: IdeasInput = {}): Promise<IdeasView> { return generateIdeas(this.config.load(), input, this.dataDir); }
 
   async models(): Promise<{ models: ModelInfo[]; default?: ModelInfo }> {
     const cfg = this.config.load();
@@ -337,11 +409,6 @@ export class Studio {
   updateAsset(id: string, file: string, patch: { name?: string; note?: string }): UserAsset { return updateAsset(this.projectDir(id), file, patch); }
   /** the picture, its small copy and its entry */
   removeAsset(id: string, file: string): void { removeAsset(this.projectDir(id), file); }
-  /** a project's folder, after checking it is one */
-  private projectDir(id: string) {
-    try { if (/^[\w-]+$/.test(id)) { this.store.read(id); return this.store.dir(id); } } catch {}
-    throw new Error(tr('项目不存在', 'Project not found'));
-  }
 
   // ── the film edited by hand (edit.ts): a draft beside the film, saved as a version of its history ──
   /** whether the film can be edited now (not while it is being made), the draft's pages, and the film's pages */

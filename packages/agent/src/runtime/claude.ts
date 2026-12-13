@@ -6,14 +6,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { imagesIn } from '../projectfs.js';
-import { addUsage, emptyUsage, rewriteRefusal, toolInput, toolSummary, proxyEnv, type AgentRuntime, type AgentSession, type SessionOptions, type StageInput, type TurnResult } from './types.js';
+import { addUsage, emptyUsage, rewriteRefusal, toolInput, toolSummary, proxyEnv, type AgentRuntime, type AgentSession, type SessionOptions, type StageInput, type Thinking, type TurnResult } from './types.js';
 
 export interface ClaudeRuntimeOptions {
   apiKey: string;
   /** Anthropic-compatible endpoint, e.g. a relay; omit for api.anthropic.com */
   baseUrl?: string;
   model: string;
-  effort?: 'low' | 'medium' | 'high';
+  /** the session's effort for every turn: max, the deepest level, by default */
+  effort?: Exclude<Thinking, 'off'>;
 }
 
 const QUIET = {
@@ -51,7 +52,7 @@ export function claudeRuntime(o: ClaudeRuntimeOptions): AgentRuntime {
           const q = query({
             prompt: prompt(),
             options: {
-              cwd: s.cwd, model: o.model, effort: o.effort ?? 'medium', thinking: { type: 'adaptive', display: 'summarized' },
+              cwd: s.cwd, model: o.model, effort: o.effort ?? 'max', thinking: { type: 'adaptive', display: 'summarized' },
               systemPrompt: s.system, settingSources: [], permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true,
               allowedTools: ['Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep'], disallowedTools: ['WebFetch', 'WebSearch', 'Task', 'Agent'],
               maxTurns: Math.max(1, Math.min(s.maxTurns, input.maxTurns ?? s.maxTurns)), env, abortController: abort, ...(sessionId ? { resume: sessionId } : {}),

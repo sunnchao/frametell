@@ -12,7 +12,7 @@ import type { Config, ConfigStore } from './config.js';
 import { prepareMaterials } from './materials.js';
 import { applyProxy } from './net.js';
 import { withRefs } from './refs.js';
-import type { LoggedEvent, ProjectMeta, ProjectSummary, RunStatus } from './types.js';
+import type { FolderTidy, LoggedEvent, ProjectMeta, ProjectSummary, RunStatus } from './types.js';
 import { resolveLocale, tr } from './i18n.js';
 
 /** a picture the user gave as the film's cover, as the project keeps it (the engine's render.mjs reads the same names) */
@@ -41,18 +41,76 @@ function heldElsewhere(dir: string): number | undefined {
 const readMetaAt = (dir: string): ProjectMeta => JSON.parse(fs.readFileSync(studioFile(dir, 'project.json'), 'utf8'));
 function writeMeta(dir: string, m: ProjectMeta) { m.updatedAt = new Date().toISOString(); fs.writeFileSync(studioFile(dir, 'project.json'), JSON.stringify(m, null, 2)); }
 
+/** the longest title a folder name carries (Chinese is three bytes a character: 60 of them stay under the 255-byte limit) */
+const FOLDER_TITLE_MAX = 60;
+
+/**
+ * The folder a film is kept in, as the user reads it: the day it was made and its title. The id stays inside
+ * .studio/project.json and is what every client, URL and version uses; the folder name is only for people. Characters
+ * no filesystem takes are replaced, and the title is cut short of the longest a folder name may be.
+ */
+export function projectFolderName(title: string, at: Date | string = new Date()): string {
+  const day = typeof at === 'string' ? new Date(at) : at;
+  const date = Number.isNaN(day.getTime()) ? new Date().toISOString().slice(0, 10) : day.toISOString().slice(0, 10);
+  const clean = String(title ?? '')
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[<>:"/\\|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '');
+  const cut = [...clean].slice(0, FOLDER_TITLE_MAX).join('').trim().replace(/[. ]+$/, '');
+  return `${date} ${cut || tr('未命名视频', 'Untitled video')}`;
+}
+
 /** The projects under one directory and the settings their runs use: one per Studio, so several can share a process. */
 export class Projects {
   private runners = new Map<string, Runner>();
+  /** id → the folder it lives in: a film is named by its day and title, not by its id */
+  private folders = new Map<string, string>();
   /** `reach`: what the research may read beyond the project (see ResearchReach) */
-  constructor(readonly root: string, readonly config: ConfigStore, private renderer?: Renderer, private review?: 'full' | 'defects', private onEvent?: (project: string, e: Logged) => void, private reach: ResearchReach = FULL_REACH, private wait: FirstPageWait = { waitMs: FIRST_PAGE_WAIT_MS, here: true }) {}
+  constructor(public root: string, readonly config: ConfigStore, private renderer?: Renderer, private review?: 'full' | 'defects', private onEvent?: (project: string, e: Logged) => void, private reach: ResearchReach = FULL_REACH, private wait: FirstPageWait = { waitMs: FIRST_PAGE_WAIT_MS, here: true }) {}
 
-  dir(id: string) { return path.join(this.root, id); }
+  /** find every film's folder from the id in its .studio/project.json (old films are named by their id; both work) */
+  private scan() {
+    this.folders.clear();
+    let names: string[];
+    try { names = fs.readdirSync(this.root).sort(); } catch { return; }
+    for (const name of names) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(this.root, name, '.studio', 'project.json'), 'utf8')) as ProjectMeta;
+        // a folder copied beside its original carries the same id: the first one alphabetically is the one shown
+        if (typeof meta.id === 'string' && /^[\w-]+$/.test(meta.id) && !this.folders.has(meta.id)) this.folders.set(meta.id, name);
+      } catch { /* not a film, a file, or half-written */ }
+    }
+  }
+
+  dir(id: string) {
+    let name = this.folders.get(id);
+    if (name === undefined) { this.scan(); name = this.folders.get(id); }
+    return path.join(this.root, name ?? id);
+  }
+
+  /** every film's id, as its folder holds it */
+  ids(): string[] { this.scan(); return [...this.folders.keys()]; }
+
+  /** point at another working folder: the caller has moved the project folders there, and seen that none is being made.
+   *  The folders keep their names; the runners stay (with whoever is watching them), reading from their new place */
+  rehome(root: string) {
+    this.root = root;
+    for (const [id, r] of this.runners) r.rehome(path.join(root, this.folders.get(id) ?? id));
+  }
+
+  /** a folder name not taken in this working folder yet: "Title", then "Title (2)", "Title (3)"… */
+  private freeName(base: string) {
+    let name = base, n = 2;
+    while (fs.existsSync(path.join(this.root, name))) name = `${base} (${n++})`;
+    return name;
+  }
 
   list(): ProjectSummary[] {
-    if (!fs.existsSync(this.root)) return [];
-    return fs.readdirSync(this.root)
-      .filter((id) => fs.existsSync(studioFile(this.dir(id), 'project.json')))
+    this.scan();
+    return [...this.folders.keys()]
       .map((id) => ({ ...this.read(id), ...this.runner(id).summary() }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -60,8 +118,10 @@ export class Projects {
   read(id: string): ProjectMeta { return readMetaAt(this.dir(id)); }
 
   create(input: Omit<ProjectMeta, 'id' | 'createdAt' | 'updatedAt' | 'materials'>, files: { name: string; data: Buffer }[]): ProjectMeta {
-    const id = `${new Date().toISOString().slice(0, 10)}-${crypto.randomBytes(6).toString('hex')}`;
-    const dir = this.dir(id);
+    const now = new Date();
+    const id = `${now.toISOString().slice(0, 10)}-${crypto.randomBytes(6).toString('hex')}`;
+    const folder = this.freeName(projectFolderName(input.title, now));
+    const dir = path.join(this.root, folder);
     createProject(dir, { title: input.title, style: input.style, lang: input.lang === undefined ? undefined : input.lang === 'zh' ? 'zh' : 'en', portrait: input.portrait });
     fs.mkdirSync(path.join(dir, 'materials'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.studio'), { recursive: true });
@@ -71,10 +131,33 @@ export class Projects {
       fs.writeFileSync(path.join(dir, 'materials', name), f.data);
       materials.push(name);
     }
-    const now = new Date().toISOString();
-    const meta: ProjectMeta = { ...input, id, createdAt: now, updatedAt: now, materials };
+    const meta: ProjectMeta = { ...input, id, createdAt: now.toISOString(), updatedAt: now.toISOString(), materials };
     fs.writeFileSync(studioFile(dir, 'project.json'), JSON.stringify(meta, null, 2));
+    this.folders.set(id, folder);
     return meta;
+  }
+
+  /** rename the folders of films made before readable names (named by id) to the day and title; a film being made is
+   *  left alone. Folders the user named themselves, and films already readable, are not touched */
+  tidyFolders(): FolderTidy {
+    this.scan();
+    const busy = new Set(this.list().filter((p) => p.status === 'running' || p.status === 'awaiting_approval').map((p) => p.id));
+    let renamed = 0, skipped = 0, failed = 0;
+    for (const [id, folder] of [...this.folders]) {
+      if (folder !== id) continue;   // already readable, or the user's own name for it
+      if (busy.has(id)) { skipped++; continue; }
+      let meta: ProjectMeta;
+      try { meta = this.read(id); } catch { failed++; continue; }
+      const name = this.freeName(projectFolderName(meta.title, meta.createdAt));
+      if (name === folder) continue;
+      try {
+        fs.renameSync(path.join(this.root, folder), path.join(this.root, name));
+        this.folders.set(id, name);
+        this.runners.get(id)?.rehome(path.join(this.root, name));
+        renamed++;
+      } catch { failed++; }
+    }
+    return { renamed, skipped, failed };
   }
 
   /** file a project under a group (empty: under none). Its updatedAt stays: filing a film is not working on it */
@@ -91,6 +174,7 @@ export class Projects {
     const dir = this.dir(id), r = this.runner(id);
     if (r.status === 'running' || heldElsewhere(dir)) throw new Error(tr('这条视频正在制作，先停下再删', 'This video is being made. Stop it before deleting.'));
     this.runners.delete(id);
+    this.folders.delete(id);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
@@ -209,6 +293,29 @@ const imagesFor = (cfg: Config) => (cfg.image?.key ? openaiImages(cfg.image.key,
 /** the decision model that routes a change, when one is set up */
 const decideFor = (cfg: Config) => (cfg.decide?.key ? gatewayDecider(cfg.decide.key, { baseUrl: cfg.decide.baseUrl, model: cfg.decide.model }) : undefined);
 
+/**
+ * An event as a panel reads it: every file of the film it names (a page's thumbnail, its check sheet, the exported
+ * film) is said relative to the film, as the run's other paths are. A panel makes a URL of a path under the film's own
+ * base, and a film's folder is named after its day and title, not its id, so an absolute path is one it cannot turn
+ * into a URL (and one that stops being true when the folder is renamed). The log keeps them as the run wrote them;
+ * paths outside the film (an export copied elsewhere) are left alone.
+ */
+const projectFiles = <T>(dir: string, e: T): T => {
+  if (typeof e === 'string') { const p = dir + path.sep; return (e.startsWith(p) ? e.slice(p.length).split(path.sep).join('/') : e) as T; }
+  if (Array.isArray(e)) {
+    let changed = false;
+    const out = e.map((x) => { const y = projectFiles(dir, x); if (y !== x) changed = true; return y; });
+    return (changed ? out : e) as T;
+  }
+  if (e && typeof e === 'object') {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(e)) { const y = projectFiles(dir, v); out[k] = y; if (y !== v) changed = true; }
+    return (changed ? out : e) as T;
+  }
+  return e;
+};
+
 class Runner {
   private subs = new Set<(e: Logged) => void>();
   private seq = 0;
@@ -295,6 +402,12 @@ class Runner {
 
   /** what this process found cut short when it opened the project: a run in progress, or an export */
   interrupted?: 'run' | 'export';
+
+  /** the film moved to another working folder: its files and its log are read from there from now on */
+  rehome(dir: string) {
+    this.dir = dir;
+    this.log = studioFile(dir, 'events.jsonl');
+  }
 
   private stateStage(): string | undefined {
     try { return JSON.parse(fs.readFileSync(studioFile(this.dir, 'state.json'), 'utf8')).stage; } catch { return undefined; }
@@ -449,16 +562,17 @@ class Runner {
   /** events after `since` (replayed from disk), then live ones */
   subscribe(fn: (e: Logged) => void, since = 0) {
     let last = since;
+    // what a panel gets: the film's files named as the film names them (see projectFiles)
+    const send = (e: Logged) => { if (e.seq > last) { last = e.seq; fn(projectFiles(this.dir, e)); } };
     const replay = () => {
       if (!fs.existsSync(this.log)) return;
       for (const l of fs.readFileSync(this.log, 'utf8').split('\n')) {
         if (!l) continue;
-        const e = JSON.parse(l) as Logged;
-        if (e.seq > last) { last = e.seq; fn(e); }
+        send(JSON.parse(l) as Logged);
       }
     };
     replay();
-    const live = (e: Logged) => { if (e.seq > last) { last = e.seq; fn(e); } };
+    const live = send;
     this.subs.add(live);
     // a run in another process (the CLI server or another window) appends to the same log: follow the file
     const follow = () => { if (this.status !== 'running' && heldElsewhere(this.dir)) replay(); };

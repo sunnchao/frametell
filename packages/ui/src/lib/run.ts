@@ -406,8 +406,13 @@ export const plannedPictures = (sb?: Storyboard): PicturePlan[] => {
 export const pictureRatio = (p: Pick<Picture, 'w' | 'h'> | undefined, shape?: PicturePlan['shape']) =>
   p?.w && p.h ? p.w / p.h : shape === 'tall' ? 2 / 3 : shape === 'square' ? 1 : shape === 'film' ? 16 / 9 : shape === 'reel' ? 9 / 16 : 3 / 2;
 
-/** a project-relative path from an absolute one the core reported (snapshots, video) */
-export const relPath = (abs: string, projectId: string) => { const i = abs.indexOf(projectId + '/'); return i >= 0 ? abs.slice(i + projectId.length + 1) : abs.split('/').slice(-2).join('/'); };
+/** a project-relative path as it is (the core names the film's files that way); an absolute one — an older log, a path
+ *  this machine's host still spells in full — cut at the film: its id, else its last two segments */
+export const relPath = (abs: string, projectId: string) => {
+  if (!/^([a-zA-Z]:)?[\\/]/.test(abs)) return abs;
+  const i = abs.indexOf(projectId + '/');
+  return i >= 0 ? abs.slice(i + projectId.length + 1) : abs.split('/').slice(-2).join('/');
+};
 
 const CNY_PER_USD = 7.2;
 /** what a film cost, always in US dollars: every model is priced in them now, and a film from when one was priced in

@@ -1,18 +1,24 @@
-// The web as the research session sees it: a search engine (the one the user configured: Tavily, Serper, SerpAPI or
-// Jina) and a page reader. Reading works with no key at all (Jina Reader's free tier, then the page itself); a key for
-// Tavily or Jina makes it sturdier. A setting may hold several keys separated by commas: they take turns, and one
-// that is refused (spent, revoked) is skipped for the rest of the run.
+// The web as the research session sees it: a search engine (the one the user configured: Tavily, Tavily Hikari, Serper,
+// SerpAPI or Jina) and a page reader. Reading works with no key at all (Jina Reader's free tier, then the page itself); a
+// key for Tavily, Hikari or Jina makes it sturdier. A setting may hold several keys separated by commas: they take turns,
+// and one that is refused (spent, revoked) is skipped for the rest of the run.
 
-export type SearchProviderId = 'tavily' | 'serper' | 'serpapi' | 'jina';
-export const SEARCH_PROVIDERS: SearchProviderId[] = ['tavily', 'serper', 'serpapi', 'jina'];
+export type SearchProviderId = 'tavily' | 'hikari' | 'serper' | 'serpapi' | 'jina';
+export const SEARCH_PROVIDERS: SearchProviderId[] = ['tavily', 'hikari', 'serper', 'serpapi', 'jina'];
+/** Tavily Hikari's Tavily-compatible base: `/search` and `/extract` under it, called with a Hikari access token */
+export const HIKARI_BASE = 'https://tavily-proxy.deedvv.dev/api/tavily';
 
 export interface SearchSettings {
   /** the search engine to use; absent: the first one with a key, in SEARCH_PROVIDERS order */
   provider?: SearchProviderId;
   tavily?: string;
+  /** Tavily Hikari's access token (not a Tavily API key) */
+  hikari?: string;
   serper?: string;
   serpapi?: string;
   jina?: string;
+  /** where Hikari is, up to its `/api/tavily` (a self-hosted one); absent: HIKARI_BASE */
+  hikariBaseUrl?: string;
 }
 
 export interface SearchHit { title: string; url: string; snippet: string }
@@ -83,13 +89,18 @@ export const offlineWeb: Web = Object.freeze({
 
 export function createWeb(s: SearchSettings = {}): Web {
   const provider = searchProvider(s);
-  const keys = { tavily: pool(s.tavily), serper: pool(s.serper), serpapi: pool(s.serpapi), jina: pool(s.jina) };
+  const keys = { tavily: pool(s.tavily), hikari: pool(s.hikari), serper: pool(s.serper), serpapi: pool(s.serpapi), jina: pool(s.jina) };
+  const hikariBase = (s.hikariBaseUrl?.trim() || HIKARI_BASE).replace(/\/+$/, '');
+
+  /** Tavily's search at `base`: the official address, or a proxy that speaks the same API (Hikari's /api/tavily) */
+  const tavilySearch = async (base: string, key: string, q: string, max: number, signal?: AbortSignal): Promise<SearchHit[]> => {
+    const j = await json(`${base}/search`, { method: 'POST', timeout: TIMEOUT.search, signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ query: q, max_results: max, search_depth: 'advanced' }) });
+    return (j.results ?? []).map((r: any) => ({ title: r.title ?? '', url: r.url, snippet: r.content ?? '' }));
+  };
 
   const engines: Record<SearchProviderId, (q: string, max: number, signal?: AbortSignal) => Promise<SearchHit[]>> = {
-    tavily: (q, max, signal) => keys.tavily.use(async (key) => {
-      const j = await json('https://api.tavily.com/search', { method: 'POST', timeout: TIMEOUT.search, signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ query: q, max_results: max, search_depth: 'advanced' }) });
-      return (j.results ?? []).map((r: any) => ({ title: r.title ?? '', url: r.url, snippet: r.content ?? '' }));
-    }),
+    tavily: (q, max, signal) => keys.tavily.use((key) => tavilySearch('https://api.tavily.com', key, q, max, signal)),
+    hikari: (q, max, signal) => keys.hikari.use((key) => tavilySearch(hikariBase, key, q, max, signal)),
     serper: (q, max, signal) => keys.serper.use(async (key) => {
       const j = await json('https://google.serper.dev/search', { method: 'POST', timeout: TIMEOUT.search, signal, headers: { 'content-type': 'application/json', 'x-api-key': key }, body: JSON.stringify({ q, num: max }) });
       return (j.organic ?? []).map((r: any) => ({ title: r.title ?? '', url: r.link, snippet: r.snippet ?? '' }));
@@ -111,12 +122,15 @@ export function createWeb(s: SearchSettings = {}): Web {
     const d = j.data ?? j;
     return { url, title: d.title, text: String(d.content ?? '') };
   };
-  const tavily = (url: string, signal?: AbortSignal): Promise<Page> => keys.tavily.use(async (key) => {
-    const j = await json('https://api.tavily.com/extract', { method: 'POST', timeout: TIMEOUT.read, signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ urls: [url] }) });
+  /** Tavily's extract at `base` (a proxy serves it too), for a page Jina Reader could not read */
+  const tavilyExtract = async (base: string, key: string, url: string, signal?: AbortSignal): Promise<Page> => {
+    const j = await json(`${base}/extract`, { method: 'POST', timeout: TIMEOUT.read, signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ urls: [url] }) });
     const r = j.results?.[0];
     if (!r?.raw_content) throw new Error(j.failed_results?.[0]?.error || 'nothing extracted');
     return { url, text: String(r.raw_content) };
-  });
+  };
+  const tavily = (url: string, signal?: AbortSignal): Promise<Page> => keys.tavily.use((key) => tavilyExtract('https://api.tavily.com', key, url, signal));
+  const hikari = (url: string, signal?: AbortSignal): Promise<Page> => keys.hikari.use((key) => tavilyExtract(hikariBase, key, url, signal));
   /** the page itself: plain text as it is, HTML reduced to its text */
   const direct = async (url: string, signal?: AbortSignal): Promise<Page> => {
     const res = await call(url, { timeout: TIMEOUT.read, signal, headers: { 'user-agent': 'Mozilla/5.0 (Frametell research)', accept: 'text/html,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.5' } });
@@ -136,7 +150,7 @@ export function createWeb(s: SearchSettings = {}): Web {
       if (!/^https?:\/\//i.test(url)) throw new Error('only http(s) addresses can be read');
       // raw files are read as they are; a page goes through a reader that runs its scripts and returns Markdown
       const raw = /^https:\/\/(raw\.githubusercontent\.com|gist\.githubusercontent\.com)\//.test(url) || /\.(md|markdown|txt|json|ya?ml|csv)(\?|$)/i.test(url);
-      const order = raw ? [direct, jina] : [jina, ...(keys.tavily.size ? [tavily] : []), direct];
+      const order = raw ? [direct, jina] : [jina, ...(keys.tavily.size ? [tavily] : []), ...(keys.hikari.size ? [hikari] : []), direct];
       const errors: string[] = [];
       for (const way of order) {
         try {

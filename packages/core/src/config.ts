@@ -45,6 +45,9 @@ export interface Config {
   preferences?: string;
   /** a folder every export is also copied into, so the films land where the user keeps them; absent = only the project's out/ */
   exportDir?: string;
+  /** the working folder the films are kept in, each in a folder of its own; absent = <data dir>/projects. Setting it moves
+   *  the films there (Studio.updateSettings), so the panel never shows an empty home page after a change */
+  workDir?: string;
   defaults: {
     model?: string;          // "provider/model-id"
     pageModel?: string;      // the pages' model, when not the director's
@@ -73,6 +76,9 @@ export interface ConfigStore {
   load(ctx?: ConfigContext): Config;
   save(c: Config): void;
 }
+
+/** the folder the films are kept in: the working folder the user chose, else <data dir>/projects */
+export const projectsDirOf = (c: Config, dataDir: string = DATA_DIR) => c.workDir ? path.resolve(c.workDir) : path.join(dataDir, 'projects');
 
 /** Settings stored with the defaults filled in, as `load` returns them (also for a host's own store). */
 export function withDefaults(c: Partial<Config>): Config {
@@ -109,7 +115,7 @@ export const mask = (k?: string) => (!k ? '' : k.length <= 12 ? '••••' :
 const maskKeys = (k?: string) => (k ?? '').split(',').map((x) => x.trim()).filter(Boolean).map(mask).join(', ');
 
 /** What the panel may see: keys reduced to masked hints. */
-export function publicConfig(c: Config): PublicSettings {
+export function publicConfig(c: Config, dataDir: string = DATA_DIR): PublicSettings {
   return {
     keys: Object.fromEntries(Object.entries(c.keys).filter(([, v]) => v).map(([k, v]) => [k, mask(v)])),
     custom: c.custom,
@@ -117,11 +123,13 @@ export function publicConfig(c: Config): PublicSettings {
     models: c.models,
     proxy: maskProxy(c.proxy),
     tts: { volcengine: mask(c.tts.volcengine), elevenlabs: mask(c.tts.elevenlabs) },
-    search: { provider: searchProvider(c.search) ?? '', ...Object.fromEntries(SEARCH_PROVIDERS.map((p) => [p, maskKeys(c.search?.[p])])) as Record<SearchProviderId, string> },
+    search: { provider: searchProvider(c.search) ?? '', hikariBaseUrl: c.search?.hikariBaseUrl ?? '', ...Object.fromEntries(SEARCH_PROVIDERS.map((p) => [p, maskKeys(c.search?.[p])])) as Record<SearchProviderId, string> },
     myVoices: c.myVoices ?? [],
     locale: c.locale || 'auto',
     preferences: c.preferences ?? '',
     exportDir: c.exportDir ?? '',
+    workDir: c.workDir ?? '',
+    projectsDir: projectsDirOf(c, dataDir),
     defaults: c.defaults,
   };
 }
@@ -133,6 +141,11 @@ export function patchConfig(c: Config, patch: SettingsPatch): Config {
   for (const [k, v] of Object.entries(patch.tts || {}) as [keyof Config['tts'], string][]) { if (v) next.tts[k] = v.trim(); else delete next.tts[k]; }
   for (const [k, v] of Object.entries(patch.search || {})) {
     if (k === 'provider') { if (v && SEARCH_PROVIDERS.includes(v as SearchProviderId)) next.search.provider = v as SearchProviderId; else delete next.search.provider; }
+    else if (k === 'hikariBaseUrl') {
+      const u = (v ?? '').trim().replace(/\/+$/, '');
+      if (u && !/^https?:\/\/\S+$/.test(u)) throw new Error(tr('Tavily 代理地址要以 http:// 或 https:// 开头，填到 /api/tavily', 'The Tavily proxy address must start with http:// or https:// and end at /api/tavily'));
+      if (u) next.search.hikariBaseUrl = u; else delete next.search.hikariBaseUrl;
+    }
     else if (SEARCH_PROVIDERS.includes(k as SearchProviderId)) { const keys = (v ?? '').split(',').map((x) => x.trim()).filter(Boolean).join(','); if (keys) next.search[k as SearchProviderId] = keys; else delete next.search[k as SearchProviderId]; }
   }
   for (const [k, v] of Object.entries(patch.baseUrls || {})) { if (v.trim()) next.baseUrls[k] = v.trim().replace(/\/+$/, ''); else delete next.baseUrls[k]; }
@@ -157,6 +170,11 @@ export function patchConfig(c: Config, patch: SettingsPatch): Config {
     const d = patch.exportDir.trim().replace(/^~(?=$|[\\/])/, os.homedir());
     if (d && !path.isAbsolute(d)) throw new Error(tr('导出位置要写完整路径，例如 ~/Movies/帧言', 'Write the export folder as a full path, e.g. ~/Movies/Frametell'));
     if (d) next.exportDir = path.resolve(d); else delete next.exportDir;
+  }
+  if (patch.workDir !== undefined) {
+    const d = patch.workDir.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+    if (d && !path.isAbsolute(d)) throw new Error(tr('工作目录要写完整路径，例如 ~/Movies/帧言作品', 'Write the working folder as a full path, e.g. ~/Movies/Frametell films'));
+    if (d) next.workDir = path.resolve(d); else delete next.workDir;
   }
   if (patch.locale) { if (patch.locale === 'auto') delete next.locale; else next.locale = patch.locale; }
   if (patch.custom) {

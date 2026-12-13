@@ -1,6 +1,7 @@
 // What the main process needs set before the core loads. main.ts imports this module before @frametell/core.
 //   ffmpeg: the packaged app carries its own in Resources/bin (see scripts/package.mjs). The engine reads FFMPEG_PATH
-//     once, when it loads; render processes inherit it from the environment.
+//     each time it reaches for ffmpeg, so setting it here is enough even though a bundle evaluates its imports first;
+//     render processes inherit it from the environment.
 //   node: page agents call `node engine/tools/…` from their shell, on a machine that may have no Node installed: a `node`
 //     launcher that runs this executable as plain Node goes first on PATH. (The core's own tool processes run the
 //     executable directly with ELECTRON_RUN_AS_NODE, see nodeEnv in @frametell/agent.)

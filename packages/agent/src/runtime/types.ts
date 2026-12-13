@@ -23,7 +23,7 @@ export type RuntimeEvent =
   | { type: 'progress'; what: 'tool' | 'thinking' | 'text' | 'writing'; name?: string; path?: string; lines?: number; chars: number; tail?: string };
 
 /** A message the orchestrator sends into a session: text plus optional images (lint report + contact sheet). */
-export type Thinking = 'off' | 'low' | 'medium' | 'high';
+export type Thinking = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 /** thinking: how hard the model should think for this turn, at most the session's own level (a check needs less than a draft) */
 /** maxTurns: this exchange's cap, at most the session's own (the director's turn budget for a whole session: what it
  *  has left) */

@@ -12,16 +12,27 @@ import { t } from '../i18n';
 const reduced = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function StylePicker({ styles, value, onChange, locked }: { styles: StyleInfo[]; value: string; onChange: (id: string) => void; locked: (id: string) => boolean }) {
+  const [expanded, setExpanded] = useState(false);
   if (!styles.some((s) => s.poster)) {
+    // a row, not a wall: the first few and the chosen one, with the rest (the desktop ships 40+) a click away
+    const COUNT = 8;
+    const shown = expanded || styles.length <= COUNT ? styles : styles.slice(0, COUNT);
+    const chosen = styles.find((s) => s.id === value);
+    if (!expanded && chosen && !shown.includes(chosen)) shown[COUNT - 1] = chosen;
     return (
       <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t('home.style')}>
-        {styles.map((s) => (
+        {shown.map((s) => (
           <button key={s.id} type="button" role="radio" aria-checked={value === s.id} className={`fs-chip ${locked(s.id) ? 'text-ink-3' : ''}`} onClick={() => onChange(s.id)}>
             <span className={`flex -space-x-1 ${locked(s.id) ? 'opacity-60' : ''}`} aria-hidden>{(STYLE_SWATCH[s.id] || s.swatch || []).map((c) => <span key={c} className="h-3 w-3 rounded-full ring-1 ring-black/15" style={{ background: c }} />)}</span>
             {styleLabel(s).name}
             {locked(s.id) && <><Lock size={11} className="text-ink-3" aria-hidden /><span className="sr-only">{t('home.styleMembers')}</span></>}
           </button>
         ))}
+        {styles.length > COUNT && (
+          <button type="button" className="fs-chip" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? t('home.styleFewer') : t('home.styleAll', { n: styles.length })}
+          </button>
+        )}
       </div>
     );
   }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckSquare, Folder, FolderInput, FolderPlus, Loader2, MoreHorizontal, Play, Square, Trash2, X } from 'lucide-react';
+import { ArrowRight, Check, CheckSquare, Folder, FolderInput, FolderOpen, FolderPlus, Loader2, MoreHorizontal, Play, Square, Trash2, X } from 'lucide-react';
 import { client, type ProjectView, type StyleInfo } from '../lib/client';
 import { go } from '../lib/hooks';
 import { STAGE_NAME, type Stage } from '../lib/run';
@@ -98,6 +98,10 @@ function MoveTo({ groups, current, canTakeOut, onPick }: { groups: string[]; cur
 
 export function ProjectList({ projects, loading, styles, reload }: { projects?: ProjectView[]; loading: boolean; styles?: StyleInfo[]; reload: () => void }) {
   const canGroup = !!client.moveProject;
+  // the desktop app can show a film's folder (its day and title) in Finder / Explorer
+  const reveal = client.revealProject;
+  const platform = (window.studioBridge as { platform?: string } | undefined)?.platform;
+  const revealLabel = platform === 'darwin' ? t('common.export.revealMac') : platform === 'win32' ? t('common.export.revealWin') : t('common.export.revealOther');
   const all = projects || [];
   const groups = useMemo(() => [...new Set(all.map((p) => p.group).filter((g): g is string => !!g))].sort((a, b) => a.localeCompare(b, intlTag())), [all]);
   const [tab, setTabState] = useState(readTab);
@@ -257,6 +261,9 @@ export function ProjectList({ projects, loading, styles, reload }: { projects?: 
                   </button>
                   <Popover open={menu === p.id} onClose={() => setMenu(undefined)}>
                     {canGroup && <><MoveTo groups={groups} current={p.group} canTakeOut={!!p.group} onPick={(g) => void move([p.id], g)} /><div className="my-1 border-t border-line" /></>}
+                    {reveal && <><button type="button" role="menuitem" className={item} onClick={() => { setMenu(undefined); void reveal(p.id); }}>
+                      <FolderOpen size={13} aria-hidden />{revealLabel}
+                    </button><div className="my-1 border-t border-line" /></>}
                     {/* a film being made is stopped first: it offers no delete */}
                     <button type="button" role="menuitem" className={`${item} hover:!text-seal`} disabled={running} title={running ? t('home.groups.runningNoPick') : undefined}
                       onClick={() => { setMenu(undefined); setRemoving({ id: p.id }); }}>

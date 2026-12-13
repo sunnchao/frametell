@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, AudioLines, Boxes, Check, CircleAlert, FolderOpen, Globe, KeyRound, Monitor, NotebookPen, Search, SlidersHorizontal, Trash2, X, type LucideIcon } from 'lucide-react';
-import { client, hosted, type ModelInfo, type PublicSettings, type SettingsPatch } from '../lib/client';
+import { ArrowLeft, AudioLines, Boxes, Check, CircleAlert, FolderCog, FolderOpen, Globe, KeyRound, Monitor, NotebookPen, Search, SlidersHorizontal, Trash2, X, type LucideIcon } from 'lucide-react';
+import { client, hosted, type FolderTidy, type ModelInfo, type PublicSettings, type SettingsPatch } from '../lib/client';
 import { forgetVoices, useLoad } from '../lib/hooks';
 import { t, useT, type MessageKey, getLocale } from '../i18n';
 import { ProviderLogo } from '../components/ProviderLogo';
@@ -34,6 +34,7 @@ const VOICES = [
 // the web search the research uses before a storyboard; reading pages needs no key, searching needs one of these
 const SEARCH = [
   { id: 'tavily', url: 'https://app.tavily.com/home', hint: 'tvly-…' },
+  { id: 'hikari', url: 'https://tavily-proxy.deedvv.dev/console/tokens', hint: '' },
   { id: 'serper', url: 'https://serper.dev/api-key', hint: '' },
   { id: 'serpapi', url: 'https://serpapi.com/manage-api-key', hint: '' },
   { id: 'jina', url: 'https://jina.ai/api-dashboard/key-manager', hint: 'jina_…' },
@@ -104,6 +105,26 @@ function SecretField({ id, label, saved, hint, onSave }: { id: string; label: st
   );
 }
 
+/** an address (not a secret), saved on blur or Enter; empty means the service's default */
+function UrlField({ id, label, saved, placeholder, hint, onSave }: { id: string; label: string; saved: string; placeholder: string; hint: string; onSave: (v: string) => Promise<void> }) {
+  const [v, setV] = useState(saved);
+  const [err, setErr] = useState('');
+  useEffect(() => setV(saved), [saved]);
+  const save = async () => {
+    if (v.trim() === saved) return;
+    try { await onSave(v.trim()); setErr(''); } catch (e) { setErr((e as Error).message); }
+  };
+  return (
+    <div>
+      <label htmlFor={id} className="fs-label">{label}</label>
+      <input id={id} type="url" spellCheck={false} className="fs-input h-10 font-mono text-[12.5px]" value={v} placeholder={placeholder}
+        onChange={(e) => setV(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+      <p className="mt-1.5 text-[12px] text-ink-3">{hint}</p>
+      {err && <p className="mt-1.5 flex items-center gap-1 text-[12px] text-seal" role="alert"><CircleAlert size={13} aria-hidden /> {err}</p>}
+    </div>
+  );
+}
+
 function VoiceDetail({ v, c }: { v: (typeof VOICES)[number]; c: Ctx }) {
   const on = !!c.s.tts[v.key];
   // a saved ElevenLabs key is tried by listing its voices, so a wrong key or a missing permission is said right here
@@ -148,9 +169,10 @@ function SearchDetail({ x, c }: { x: (typeof SEARCH)[number]; c: Ctx }) {
         </div>
       </header>
       <div className="space-y-4 px-7 py-6">
-        <SecretField id={`search-${x.id}`} label={t('providers.key')} saved={c.s.search?.[x.id]} hint={x.hint || t('settings.search.keysHint')} onSave={(v) => c.patch({ search: { [x.id]: v } })} />
+        <SecretField id={`search-${x.id}`} label={t('providers.key')} saved={c.s.search?.[x.id]} hint={x.id === 'hikari' ? t('settings.search.hikariKeyHint') : x.hint || t('settings.search.keysHint')} onSave={(v) => c.patch({ search: { [x.id]: v } })} />
+        {x.id === 'hikari' && <UrlField id="search-hikari-base" label={t('settings.search.hikariBase')} saved={c.s.search?.hikariBaseUrl ?? ''} placeholder="https://tavily-proxy.deedvv.dev/api/tavily" hint={t('settings.search.hikariBaseHint')} onSave={(v) => c.patch({ search: { hikariBaseUrl: v } })} />}
         {on && !current && <button type="button" className="fs-btn fs-btn-ghost h-9" onClick={() => void c.patch({ search: { provider: x.id } })}>{t('settings.search.use', { name })}</button>}
-        {!on && <a href={x.url} target="_blank" rel="noreferrer" className="inline-flex text-[12.5px] text-accent-ink hover:underline">{t('providers.getKey', { name })} ↗</a>}
+        {!on && <a href={x.url} target="_blank" rel="noreferrer" className="inline-flex text-[12.5px] text-accent-ink hover:underline">{x.id === 'hikari' ? t('settings.search.hikariToken') : t('providers.getKey', { name })} ↗</a>}
         <p className="text-[12.5px] leading-relaxed text-ink-3">{t('settings.search.desc')}</p>
       </div>
     </div>
@@ -202,38 +224,90 @@ function General({ c }: { c: Ctx }) {
           ))}
         </div>
       </section>
+      <WorkDir c={c} />
       <ExportDir c={c} />
     </Page>
   );
 }
 
-/** 「导出位置」: a folder each export is also copied into — chosen in the system dialog in the desktop app, typed in a browser */
-function ExportDir({ c }: { c: Ctx }) {
-  const [v, setV] = useState(c.s.exportDir ?? '');
+/** a folder setting: typed in, or chosen in the system dialog in the desktop app, saved on blur or Enter */
+function FolderSetting({ id, title, desc, value, placeholder, pickFrom, choose, clear, busyText, open, onCommit, children }: {
+  id: string; title: string; desc: string; value: string; placeholder: string; pickFrom?: string; choose: string; clear?: string; busyText?: string;
+  /** open the folder it names (the desktop app) */
+  open?: { label: string; onClick: () => void };
+  onCommit: (v: string) => Promise<void>;
+  children?: React.ReactNode;
+}) {
+  const [v, setV] = useState(value);
   const [err, setErr] = useState('');
   const [ok, setOk] = useState(false);
-  useEffect(() => setV(c.s.exportDir ?? ''), [c.s.exportDir]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setV(value), [value]);
   const commit = async (x: string) => {
-    if (x.trim() === (c.s.exportDir ?? '')) return;
-    try { await c.patch({ exportDir: x.trim() }); setErr(''); setOk(true); setTimeout(() => setOk(false), 1400); } catch (e) { setErr((e as Error).message); }
+    if (x.trim() === value) return;
+    setBusy(true);
+    try { await onCommit(x.trim()); setErr(''); setOk(true); setTimeout(() => setOk(false), 1400); }
+    catch (e) { setErr((e as Error).message); }
+    finally { setBusy(false); }
   };
-  const choose = async () => { const d = await client.pickFolder!(c.s.exportDir || undefined); if (d) { setV(d); void commit(d); } };
+  const pick = async () => { const d = await client.pickFolder!((value || pickFrom) || undefined); if (d) { setV(d); void commit(d); } };
   return (
-    <section aria-labelledby="sec-export">
-      <h4 id="sec-export" className="text-[13px] font-semibold text-ink">{t('settings.exportDir.title')}</h4>
-      <p className="mt-1 text-[12.5px] text-ink-3">{t('settings.exportDir.desc')}</p>
-      <div className="mt-3 flex gap-2">
-        <div className="relative min-w-0 flex-1">
-          <label htmlFor="export-dir" className="sr-only">{t('settings.exportDir.title')}</label>
-          <input id="export-dir" spellCheck={false} className="fs-input h-10 pr-8 font-mono text-[12.5px]" value={v} placeholder={t('settings.exportDir.placeholder')}
+    <section aria-labelledby={`sec-${id}`}>
+      <h4 id={`sec-${id}`} className="text-[13px] font-semibold text-ink">{title}</h4>
+      <p className="mt-1 text-[12.5px] text-ink-3">{desc}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <div className="relative min-w-[180px] flex-1">
+          <label htmlFor={id} className="sr-only">{title}</label>
+          <input id={id} spellCheck={false} disabled={busy} className="fs-input h-10 pr-8 font-mono text-[12.5px] disabled:opacity-60" value={v} placeholder={placeholder}
             onChange={(e) => setV(e.target.value)} onBlur={() => void commit(v)} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
           {ok && <Check size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-jade" aria-label={t('providers.saved')} />}
         </div>
-        {client.pickFolder && <button type="button" className="fs-btn fs-btn-secondary h-10" onClick={() => void choose()}><FolderOpen size={14} aria-hidden /> {t('settings.exportDir.choose')}</button>}
-        {c.s.exportDir && <button type="button" className="fs-btn fs-btn-ghost h-10" onClick={() => { setV(''); void commit(''); }}>{t('settings.exportDir.clear')}</button>}
+        {client.pickFolder && <button type="button" disabled={busy} className="fs-btn fs-btn-secondary h-10" onClick={() => void pick()}><FolderOpen size={14} aria-hidden /> {choose}</button>}
+        {open && <button type="button" disabled={busy} className="fs-btn fs-btn-ghost h-10" onClick={open.onClick}>{open.label}</button>}
+        {value && clear && <button type="button" disabled={busy} className="fs-btn fs-btn-ghost h-10" onClick={() => { setV(''); void commit(''); }}>{clear}</button>}
       </div>
+      {busy && busyText && <p className="mt-1.5 text-[12px] text-ink-3" role="status">{busyText}</p>}
       {err && <p className="mt-1.5 flex items-center gap-1 text-[12px] text-seal" role="alert"><CircleAlert size={13} aria-hidden /> {err}</p>}
+      {children}
     </section>
+  );
+}
+
+/** 「工作目录」: where the films are kept, one folder each — changing it moves the films there */
+function WorkDir({ c }: { c: Ctx }) {
+  const [tidying, setTidying] = useState(false);
+  const [tidy, setTidy] = useState<FolderTidy>();
+  const [tidyErr, setTidyErr] = useState('');
+  const runTidy = async () => {
+    setTidying(true); setTidyErr('');
+    try { setTidy(await client.tidyFolders()); } catch (e) { setTidyErr((e as Error).message); }
+    finally { setTidying(false); }
+  };
+  return (
+    <FolderSetting id="work-dir" title={t('settings.workDir.title')} desc={t('settings.workDir.desc')} value={c.s.workDir ?? ''} placeholder={c.s.projectsDir} pickFrom={c.s.projectsDir}
+      choose={t('settings.workDir.choose')} clear={c.s.workDir ? t('settings.workDir.default') : undefined} busyText={t('settings.workDir.moving')}
+      {...(client.openFolder ? { open: { label: t('settings.workDir.open'), onClick: () => void client.openFolder!(c.s.projectsDir) } } : {})}
+      onCommit={async (x) => { await c.patch({ workDir: x }); }}>
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        <button type="button" className="fs-btn fs-btn-ghost fs-btn-sm" disabled={tidying} onClick={() => void runTidy()}>
+          <FolderCog size={13} aria-hidden /> {tidying ? t('settings.workDir.tidying') : t('settings.workDir.tidy')}
+        </button>
+        <span className={`min-w-0 text-[12px] ${tidyErr ? 'text-seal' : 'text-ink-3'}`} role={tidyErr ? 'alert' : 'status'}>
+          {tidyErr || (tidy ? (tidy.renamed || tidy.skipped || tidy.failed
+            ? t('settings.workDir.tidied', { renamed: tidy.renamed, skipped: tidy.skipped, failed: tidy.failed })
+            : t('settings.workDir.tidyNone')) : t('settings.workDir.tidyHint'))}
+        </span>
+      </div>
+    </FolderSetting>
+  );
+}
+
+/** 「导出位置」: a folder each export is also copied into — chosen in the system dialog in the desktop app, typed in a browser */
+function ExportDir({ c }: { c: Ctx }) {
+  return (
+    <FolderSetting id="export-dir" title={t('settings.exportDir.title')} desc={t('settings.exportDir.desc')} value={c.s.exportDir ?? ''} placeholder={t('settings.exportDir.placeholder')}
+      choose={t('settings.exportDir.choose')} clear={c.s.exportDir ? t('settings.exportDir.clear') : undefined}
+      onCommit={async (x) => { await c.patch({ exportDir: x }); }} />
   );
 }
 

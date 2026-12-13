@@ -22,7 +22,7 @@ function serveFile(abs: string | null) {
 }
 
 // ── IPC: one handler per StudioClient method; events stream back on 'studio:event' ──
-const METHODS = new Set(['settings', 'updateSettings', 'providers', 'env', 'styles', 'models', 'voices', 'addVoice', 'projects', 'project', 'createProject', 'start', 'approve', 'redrawPicture', 'stop', 'deleteProject', 'moveProject', 'say', 'attach', 'export', 'setCover', 'setCoverImage', 'timeline', 'frames',
+const METHODS = new Set(['settings', 'updateSettings', 'providers', 'env', 'styles', 'models', 'ideas', 'voices', 'addVoice', 'projects', 'project', 'projectDir', 'tidyFolders', 'createProject', 'start', 'approve', 'redrawPicture', 'stop', 'deleteProject', 'moveProject', 'say', 'attach', 'assets', 'addAsset', 'updateAsset', 'removeAsset', 'export', 'setCover', 'setCoverImage', 'timeline', 'frames',
   'editInfo', 'editPage', 'putEditPage', 'saveEdit', 'dropEdit', 'versions', 'restoreVersion']);
 const subs = new Map<string, () => void>();
 
@@ -42,6 +42,14 @@ ipcMain.handle('studio:reveal', (_e, file: string) => {
   const roots = [studio.projectsDir, studio.exportDir].filter((d): d is string => !!d);
   if (!roots.some((d) => abs.startsWith(d + path.sep)) || !fs.existsSync(abs)) throw new Error('file not found');
   shell.showItemInFolder(abs);
+});
+// open a folder in Finder / Explorer: the working folder or the export folder, or something inside them
+ipcMain.handle('studio:openFolder', async (_e, dir: string) => {
+  const abs = path.resolve(String(dir));
+  const roots = [studio.projectsDir, studio.exportDir].filter((d): d is string => !!d);
+  if (!roots.some((d) => abs === path.resolve(d) || abs.startsWith(d + path.sep)) || !fs.existsSync(abs)) throw new Error('folder not found');
+  const err = await shell.openPath(abs);
+  if (err) throw new Error(err);
 });
 // choose the export folder; undefined when the dialog was dismissed
 ipcMain.handle('studio:pickFolder', async (e, current?: string) => {

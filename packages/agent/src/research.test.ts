@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -35,9 +36,35 @@ test('a request points at pages, repositories and, on this machine, folders', ()
 test('the search engine is the chosen one with a key, else the first with one', () => {
   assert.equal(searchProvider({}), undefined);
   assert.equal(searchProvider({ serper: 'k' }), 'serper');
+  assert.equal(searchProvider({ hikari: 'k' }), 'hikari');
   assert.equal(searchProvider({ provider: 'tavily', serper: 'k' }), 'serper');   // chosen but no key
+  assert.equal(searchProvider({ provider: 'hikari', tavily: 't' }), 'tavily');
   assert.equal(searchProvider({ provider: 'jina', serper: 'k', jina: 'j' }), 'jina');
   assert.equal(createWeb({}).provider, undefined);
+});
+
+test('the Tavily proxy is called at its own base with its token, and answers like Tavily', async () => {
+  let seen: { url?: string; auth?: string; body?: Record<string, any> } = {};
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen = { url: req.url, auth: String(req.headers.authorization ?? ''), body: JSON.parse(body) };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ results: [{ title: 'A page', url: 'https://example.com/a', content: 'what it says' }] }));
+    });
+  });
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+  const { port } = srv.address() as { port: number };
+  try {
+    const web = createWeb({ provider: 'hikari', hikari: 'hikari-token', hikariBaseUrl: `http://127.0.0.1:${port}/api/tavily/` });
+    assert.equal(web.provider, 'hikari');
+    assert.deepEqual(await web.search('a question', 3), [{ title: 'A page', url: 'https://example.com/a', snippet: 'what it says' }]);
+    assert.equal(seen.url, '/api/tavily/search');
+    assert.equal(seen.auth, 'Bearer hikari-token');
+    assert.equal(seen.body?.query, 'a question');
+    assert.equal(seen.body?.max_results, 3);
+  } finally { await new Promise<void>((ok) => srv.close(() => ok())); }
 });
 
 test('an HTML page is reduced to its text', () => {

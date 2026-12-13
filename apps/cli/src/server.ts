@@ -62,11 +62,15 @@ export function createServer(studio = new Studio(), opts: { token?: string } = {
   app.get('/api/env', (c) => c.json(studio.env()));
   app.get('/api/styles', (c) => c.json(studio.styles()));
   app.get('/api/models', async (c) => c.json(await studio.models()));
+  // a few topics for the new-video box (one short model call, no project)
+  app.post('/api/ideas', async (c) => c.json(await studio.ideas(await c.req.json().catch(() => ({})))));
   app.get('/api/voices', async (c) => c.json(await studio.voices()));
   app.post('/api/voices', async (c) => c.json(await studio.addVoice(await c.req.json())));
   app.get('/api/voices/:provider/:id/preview', async (c) => sendFile(c, await studio.voicePreview(c.req.param('provider') as 'volcengine' | 'elevenlabs', c.req.param('id'))));
 
   app.get('/api/projects', (c) => c.json(studio.projects().map((p) => ({ ...p, previewBase: previewBase(p.id) }))));
+  // the folders of films made before readable names: rename them to the day and title (a film being made is skipped)
+  app.post('/api/projects/tidy-folders', (c) => c.json(studio.tidyFolders()));
   app.get('/api/projects/:id', (c) => c.json({ ...studio.project(c.req.param('id')), previewBase: previewBase(c.req.param('id')) }));
   app.post('/api/projects', async (c) => {
     const form = await c.req.formData();

@@ -53,3 +53,19 @@ test('search keys are saved trimmed, shown masked, and removed with an empty str
   // a host's settings written before search existed are shown without it
   assert.equal(publicConfig({ ...withDefaults({}), search: undefined } as never).search.provider, '');
 });
+
+test('the Tavily proxy: its token and address are saved, shown masked, and removed like the other engines', () => {
+  let c = patchConfig(withDefaults({}), { search: { hikari: ' hikari-token-123456 ', provider: 'hikari', hikariBaseUrl: ' https://proxy.example/api/tavily/ ' } });
+  assert.equal(c.search.hikari, 'hikari-token-123456');
+  assert.equal(c.search.provider, 'hikari');
+  assert.equal(c.search.hikariBaseUrl, 'https://proxy.example/api/tavily');
+  const p = publicConfig(c).search;
+  assert.equal(p.provider, 'hikari');
+  assert.equal(p.hikari, 'hikari-t…3456');
+  assert.equal(p.hikariBaseUrl, 'https://proxy.example/api/tavily');
+  // an address that is not http(s) is refused; an empty one goes back to the built-in default
+  assert.throws(() => patchConfig(c, { search: { hikariBaseUrl: 'proxy.example' } }), /http/);
+  c = patchConfig(c, { search: { hikariBaseUrl: '' } });
+  assert.equal(c.search.hikariBaseUrl, undefined);
+  assert.equal(publicConfig(c).search.hikariBaseUrl, '');
+});

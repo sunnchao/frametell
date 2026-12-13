@@ -1,7 +1,7 @@
 // Environment check for the settings page: what Studio needs on this machine and whether it is there.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { FFMPEG, findChrome } from '@frametell/engine/tools/bins.mjs';
+import { ffmpegPath, findChrome } from '@frametell/engine/tools/bins.mjs';
 import { gitSync } from '@frametell/agent';
 
 import type { EnvCheck as Check } from './types.js';
@@ -9,7 +9,7 @@ import { tr } from './i18n.js';
 
 export function checkEnv(): Check[] {
   const chrome = findChrome();
-  const ff = spawnSync(FFMPEG, ['-version'], { encoding: 'utf8' });
+  const ff = spawnSync(ffmpegPath(), ['-version'], { encoding: 'utf8' });
   const git = gitSync(undefined, ['--version']);
   const [major, minor] = process.versions.node.split('.').map(Number);
   return [

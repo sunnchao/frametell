@@ -12,7 +12,7 @@ import { addUsage, emptyUsage, toolInput, toolSummary, type Answer, type AgentRu
 const mimeOf = (f: string) => (/\.png$/i.test(f) ? 'image/png' : /\.webp$/i.test(f) ? 'image/webp' : 'image/jpeg');
 const short = toolSummary;
 
-const LEVELS: Thinking[] = ['off', 'low', 'medium', 'high'];
+const LEVELS: Thinking[] = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 /** older tool results past `keep` characters (newest first) cleared to a stub; the messages themselves are kept */
 export function trimToolResults(messages: AgentMessage[], keep: number): AgentMessage[] {
@@ -29,7 +29,7 @@ export function trimToolResults(messages: AgentMessage[], keep: number): AgentMe
 }
 
 export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thinking?: Thinking } = {}): AgentRuntime {
-  const base = opts.thinking ?? 'medium';
+  const base = opts.thinking ?? 'max';
   // A turn may ask for less thinking than the session's model. Providers that take a reasoning level get it; gateways
   // that sell each level as its own model id (…-low / …-medium / …-high) get that sibling model, never a higher one.
   const tier = /^(.*)-(low|medium|high)$/.exec(model.id);
@@ -53,7 +53,7 @@ export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thin
       let answers: Answer[] = [];
       const tools = [...(o.agentTools ?? (o.tools === 'none' ? [] : fileTools(o.cwd))), ...answerTools(o.answers ?? [], (a) => answers.push(a))];
       const agent = new Agent({
-        initialState: { systemPrompt: o.system, model: named(model), thinkingLevel: opts.thinking ?? 'medium', tools, messages: transcript },
+        initialState: { systemPrompt: o.system, model: named(model), thinkingLevel: base, tools, messages: transcript },
         streamFn: models.streamSimple.bind(models),
         ...(o.keepToolChars ? { transformContext: async (m: AgentMessage[]) => trimToolResults(m, o.keepToolChars!) } : {}),
         sessionId: o.name,

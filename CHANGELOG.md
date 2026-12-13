@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Topics for the new-video box. **帮我想几个话题 / Suggest topics**, beside the topic box, asks the user's own model for four lines to start from, each with a one-line angle, shaped by the film's language, length, style and 「创作偏好」. Clicking one puts it in the box (anything already written is kept above it) and **换一批 / More** asks for another set. It is one short session with no tools: nothing is written and no film is made, so it costs a fraction of a film. The core's `Studio` gains `ideas`, the CLI serves `POST /api/ideas`, and the desktop app adds it over IPC; a host that can't ask a model (a hosted service) leaves the button out.
+
+- A working folder for the films, chosen in **Settings → General → Working folder** (`workDir` in config.json; `Studio.settings()` reports it as `workDir` and the folder in use as `projectsDir`). Every film is kept in a folder of its own there, and changing the folder moves the films already made into it; nothing moves while a film is being made, a film of the same name in the new folder stops the change instead of being overwritten, and a move that fails halfway is undone. Leaving it empty returns to `<data dir>/projects`. The panel offers the system folder dialog in the desktop app and a typed path in a browser.
+
+- Every film's folder is named for it — its day and title (`2026-11-05 潮汐 第一集`), so the working folder can be read without the app. The name is made safe for every file system (the characters Windows refuses become spaces, 60 characters at most, whole ones, never ending in a dot), and a folder of that name already there gets ` (2)`. The film's id stays inside `.studio/project.json`, so folders named by id (films made before this) keep working as they are, and the app finds each film by its id; **Settings → General → Working folder → Tidy old folder names** renames the old ones in place (a film being made is left alone until it is done), and the panel's **Open folder** and a film's **Show in Finder / Explorer** open the working folder and a film's folder. The core's `Studio` gains `projectDir` and `tidyFolders`, the CLI serves `POST /api/projects/tidy-folders`, and the desktop app adds `openFolder` and `revealProject`.
+
+- Web search settings gain **Tavily Hikari** (`hikari`): a Tavily-compatible proxy reached at its own base (`search.hikariBaseUrl`, `https://tavily-proxy.deedvv.dev/api/tavily` by default) with a Hikari access token instead of a Tavily key. Searches go to `/search` and pages it can read go through `/extract`, so the proxy also stands in for page reading; the settings panel lists it beside Tavily, with the token field and the service address.
+
+### Changed
+
+- Agent requests default to the deepest reasoning level: a turn that doesn't ask for a level of its own now runs at **max** instead of medium, on every runtime (`piRuntime`'s session level, the Claude Agent SDK's `effort`, Codex's `modelReasoningEffort`). The stages that deliberately think less — pages, components, the storyboard, the reviewer, research — keep their own level, and a model with no max level is given the deepest one it offers. A model of the user's own endpoint takes the reasoning levels its `/models` lists (`reasoning`, `reasoning_levels` or `supported_reasoning_levels`; names Pi knows, so `ultra` and the like are dropped), so an endpoint that says a model goes to max gets max through with nothing written by hand; `custom[].models[].levels` completes an endpoint that lists no levels, and a model nothing is said about is not a reasoning model.
+
+### Fixed
+
+- A film's previews come back for films kept in a folder named after them (every film made since folders are titled): the film strip under the player, the page cards and the picture on the finished card showed blank tiles. A run reported a page's thumbnail and its check sheet by their full path on this machine, and the panel made a URL of it by cutting the path at the film's id — which is in the path only while the folder is named by the id. A panel now hears every file of a film said relative to it, as the run's other paths (frames, pictures, the exported film) already were, and a path that arrives in full is taken as it is or cut at the film's last two segments.
+
 ## [0.8.0] - 2026-11-01
 
 ### Added

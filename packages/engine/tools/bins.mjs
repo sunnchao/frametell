@@ -9,14 +9,18 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const tryRequire = (id) => { try { return require(id); } catch { return null; } };
 
-export const FFMPEG = process.env.FFMPEG_PATH || tryRequire('ffmpeg-static') || 'ffmpeg';
+/** where ffmpeg is, read each time it is used: the desktop app sets FFMPEG_PATH while its main module runs, and a
+ *  bundle evaluates its imports first, so what the environment held when this module loaded isn't the answer */
+export const ffmpegPath = () => process.env.FFMPEG_PATH || tryRequire('ffmpeg-static') || 'ffmpeg';
+/** the same, read once: for tools that run in a process of their own, whose environment is settled before they load */
+export const FFMPEG = ffmpegPath();
 
 /** --hw's H.264 encoder: the Mac's media engine, elsewhere an NVIDIA card's (NVENC; a render box with a GPU) */
 export const HW_ENCODE = process.platform === 'darwin' ? ['-c:v', 'h264_videotoolbox', '-q:v', '72'] : ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'constqp', '-qp', '18'];
 
 /** Duration (s) and picture size of a media file, read from what `ffmpeg -i` prints (no ffprobe needed). */
 export function probe(file) {
-  const out = spawnSync(FFMPEG, ['-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', file], { encoding: 'utf8' }).stderr || '';
+  const out = spawnSync(ffmpegPath(), ['-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', file], { encoding: 'utf8' }).stderr || '';
   const d = /Duration: (\d+):(\d+):([\d.]+)/.exec(out);
   if (!d) throw new Error(`cannot read ${file}: ${out.trim().split('\n').pop()}`);
   const v = /Stream #[^\n]*Video:[^\n]*?(\d{2,5})x(\d{2,5})/.exec(out);

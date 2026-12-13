@@ -7,7 +7,7 @@ import { ENGINE_DIR, linkProject } from '@frametell/engine/tools/project.mjs';
 import { lintStoryboard, type StoryboardIssue } from '@frametell/engine/tools/storyboard-lint.mjs';
 import type { FilmGateResult } from '@frametell/engine/tools/film-gate.mjs';
 import type { ChildCmd, ProjectFiles } from '@frametell/voice';
-import { FFMPEG } from '@frametell/engine/tools/bins.mjs';
+import { ffmpegPath } from '@frametell/engine/tools/bins.mjs';
 import { confine } from './tools/sandbox.js';
 import { gitAsync, gitSync, stageAll, stageAllSync } from './git.js';
 import { listIn, openProjectFile, readIn, writeIn, type OpenFile } from './projectfs.js';
@@ -61,7 +61,7 @@ const run = (cmd: string, args: string[], cwd?: string) => new Promise<void>((ok
 export async function cutFrame(dir: string, from: OpenFile, before: string[], after: string[], out: string, max = 16 << 20) {
   const input = process.platform === 'win32' ? from.path : '/dev/fd/3';   // Windows has no /dev/fd: the checked real path
   // one frame, whatever the input holds (a "snapshot" can be a film), and no more than `max` bytes of answer
-  const [cmd, argv] = confinedCmd(dir, FFMPEG, ['-loglevel', 'error', ...before, '-protocol_whitelist', 'file,pipe', '-i', input, ...after, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1']);
+  const [cmd, argv] = confinedCmd(dir, ffmpegPath(), ['-loglevel', 'error', ...before, '-protocol_whitelist', 'file,pipe', '-i', input, ...after, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1']);
   const jpg = await new Promise<Buffer>((ok, fail) => {
     const child = spawn(cmd, argv, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe', from.fd], env: nodeEnv(), timeout: 120_000 });
     const parts: Buffer[] = [];
@@ -310,7 +310,7 @@ export class Project {
   /** a film's length in seconds: ffmpeg's reading of its header (quick), in a confined child like every other ffmpeg
    *  over what the agent made, never in this process */
   async duration(file: string): Promise<number> {
-    const [cmd, argv] = confinedCmd(this.dir, FFMPEG, ['-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', file]);
+    const [cmd, argv] = confinedCmd(this.dir, ffmpegPath(), ['-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', file]);
     // ffmpeg -i without an output always exits 1; its error matters only when it printed nothing (it never ran, or was stopped)
     const [err, why] = await new Promise<[string, string]>((ok) => execFile(cmd, argv, { cwd: this.dir, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 20, env: nodeEnv(), signal: this.signal },
       (e, _o, stderr) => ok([String(stderr || ''), e ? (e.killed ? `ffmpeg was stopped (${e.signal ?? 'timeout'})` : e.message) : ''])));

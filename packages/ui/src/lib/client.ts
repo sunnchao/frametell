@@ -2,10 +2,10 @@
 // the desktop app the preload script exposes the same methods as `window.studioBridge` over IPC.
 import { t } from '../i18n';
 import type {
-  EnvCheck, LoggedEvent, ModelInfo, NewProjectInput, PageTiming, ProjectSummary, ProviderSpec, PublicSettings, SettingsPatch, StyleInfo, Timeline, UserRef, Voice, VoicesView,
+  EnvCheck, FolderTidy, Idea, IdeasInput, IdeasView, LoggedEvent, ModelInfo, NewProjectInput, PageTiming, ProjectSummary, ProviderSpec, PublicSettings, SettingsPatch, StyleInfo, Timeline, UserRef, Voice, VoicesView,
 } from '@frametell/core/types';
 
-export type { EnvCheck, LoggedEvent, ModelInfo, NewProjectInput, PageTiming, ProjectSummary, ProviderSpec, PublicSettings, SettingsPatch, StyleInfo, Timeline, UserRef, Voice, VoicesView };
+export type { EnvCheck, FolderTidy, Idea, IdeasInput, IdeasView, LoggedEvent, ModelInfo, NewProjectInput, PageTiming, ProjectSummary, ProviderSpec, PublicSettings, SettingsPatch, StyleInfo, Timeline, UserRef, Voice, VoicesView };
 export type ProjectView = ProjectSummary & { previewBase: string };
 
 // The film's assets (素材): @frametell/agent's types, re-exported by the core (types only, erased from the bundle)
@@ -24,11 +24,15 @@ export interface StudioClient {
   env(): Promise<EnvCheck[]>;
   styles(): Promise<StyleInfo[]>;
   models(): Promise<{ models: ModelInfo[]; default?: ModelInfo }>;
+  /** a few topics for the new-video box, made for the film's language, length and style; absent where a host can't ask a model */
+  ideas?(input?: IdeasInput): Promise<IdeasView>;
   voices(): Promise<VoicesView>;
   /** add a Volcengine voice by its id to 「我的音色」, checked by speaking a sample (on a hosted service, with the account's own key) */
   addVoice?(input: { id: string; name?: string }): Promise<Voice>;
   projects(): Promise<ProjectView[]>;
   project(id: string): Promise<ProjectView>;
+  /** rename the folders of films made before readable names to the day and title; running films are skipped */
+  tidyFolders(): Promise<FolderTidy>;
   /** `assets`: pictures to be seen in the film (素材), each with its small copy, apart from the documents in `files` */
   createProject(input: NewProjectInput, files: File[], assets?: NewAsset[]): Promise<ProjectView>;
   start(id: string): Promise<void>;
@@ -87,6 +91,10 @@ export interface StudioClient {
   voicePreviewUrl(v: Voice): string;
   /** show a file in Finder / Explorer — the desktop app only */
   reveal?(file: string): Promise<void>;
+  /** show a film's folder in Finder / Explorer — the desktop app only */
+  revealProject?(id: string): Promise<void>;
+  /** open a folder in Finder / Explorer (the working folder, or one inside it) — the desktop app only */
+  openFolder?(dir: string): Promise<void>;
   /** choose a folder with the system dialog (starting at `current`); undefined when dismissed — the desktop app only */
   pickFolder?(current?: string): Promise<string | undefined>;
   /** a URL for a file inside the project (preview player, snapshot, video) */
@@ -166,10 +174,12 @@ export const httpClient: StudioClient = {
   env: () => call('GET', '/api/env'),
   styles: () => call('GET', '/api/styles'),
   models: () => call('GET', '/api/models'),
+  ideas: (input) => call('POST', '/api/ideas', input ?? {}),
   voices: () => call('GET', '/api/voices'),
   addVoice: (input) => call('POST', '/api/voices', input),
   projects: () => call('GET', '/api/projects'),
   project: (id) => call('GET', `/api/projects/${id}`),
+  tidyFolders: () => call('POST', '/api/projects/tidy-folders'),
   createProject: (input, files, assets) => {
     const form = new FormData();
     form.set('input', JSON.stringify(input));

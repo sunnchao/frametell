@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { withDefaults, type Config, type ConfigStore } from './config.js';
+import { projectFolderName } from './runner.js';
 import { Studio } from './studio.js';
-import type { NewProjectInput } from './types.js';
+import type { LoggedEvent, NewProjectInput } from './types.js';
 
 /** settings a host keeps itself (in memory here) instead of a config.json */
 function memoryConfig(initial: Partial<Config> = {}): ConfigStore & { saved: Config[] } {
@@ -47,6 +48,101 @@ test('two Studios in one process do not see each other', () => {
     assert.throws(() => two.project('2026-10-11-abc123'));
     assert.equal(two.settings().keys.anthropic, undefined);
   } finally { for (const d of [a, b]) fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('the working folder can be chosen: the films move there and back, and a film being made stops the change', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frametell-work-'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'frametell-work-chosen-'));
+  try {
+    const config = memoryConfig();
+    const studio = new Studio({ dataDir, config, linkProjects: false });
+    const now = new Date().toISOString();
+    const make = (root: string, id: string) => {
+      const dir = path.join(root, id);
+      fs.mkdirSync(path.join(dir, '.studio'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.studio', 'project.json'), JSON.stringify({ id, title: id, style: 'whiteboard', durationSec: 60, model: 'anthropic/x', runtime: 'pi', subtitles: true, materials: [], createdAt: now, updatedAt: now }));
+      return dir;
+    };
+    const film = make(path.join(dataDir, 'projects'), '2026-10-13-film');
+    // a film being made (held by another live process: this test's parent) keeps the folder where it is
+    fs.writeFileSync(path.join(film, '.studio', 'run.lock'), String(process.ppid));
+    assert.throws(() => studio.updateSettings({ workDir: work }), /正在制作|being made/);
+    assert.equal(studio.projectsDir, path.join(dataDir, 'projects'));
+    fs.rmSync(path.join(film, '.studio', 'run.lock'));
+    // the chosen folder: the film moves there, and the setting says so
+    const s = studio.updateSettings({ workDir: work });
+    assert.equal(studio.projectsDir, work);
+    assert.equal(s.workDir, work);
+    assert.equal(s.projectsDir, work);
+    assert.deepEqual(studio.projects().map((p) => p.id), ['2026-10-13-film']);
+    assert.equal(fs.existsSync(path.join(work, '2026-10-13-film', '.studio', 'project.json')), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'projects', '2026-10-13-film')), false);
+    // a new Studio opens the films where the setting says
+    const again = new Studio({ dataDir, config, linkProjects: false });
+    assert.deepEqual(again.projects().map((p) => p.id), ['2026-10-13-film']);
+    // back to the default folder, films and all
+    again.updateSettings({ workDir: '' });
+    assert.equal(again.projectsDir, path.join(dataDir, 'projects'));
+    assert.equal(fs.existsSync(path.join(dataDir, 'projects', '2026-10-13-film', '.studio', 'project.json')), true);
+    // a film of the same name already there: the change is refused and nothing moves
+    make(work, '2026-10-13-film');
+    assert.throws(() => again.updateSettings({ workDir: work }), /同名的作品|already holds/);
+    assert.equal(again.projectsDir, path.join(dataDir, 'projects'));
+    assert.equal(fs.existsSync(path.join(dataDir, 'projects', '2026-10-13-film', '.studio', 'project.json')), true);
+  } finally { for (const d of [dataDir, work]) fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('a film\'s folder name is its day and title, made safe for every file system', () => {
+  assert.equal(projectFolderName('潮汐 第一集', '2026-10-13T08:00:00Z'), '2026-10-13 潮汐 第一集');
+  // the characters Windows and macOS refuse become spaces, then every run of spaces becomes one
+  assert.equal(projectFolderName('  a/b:c*? "d" <e>|\\f  ', '2026-10-13T23:30:00Z'), '2026-10-13 a b c d e f');
+  // a name cannot end in a dot, and a title of nothing still gives a folder
+  assert.equal(projectFolderName('dots... ', '2026-10-13T08:00:00Z'), '2026-10-13 dots');
+  assert.match(projectFolderName('   ', '2026-10-13T08:00:00Z'), /^2026-10-13 .+$/);
+  assert.match(projectFolderName('///', '2026-10-13T08:00:00Z'), /^2026-10-13 .+$/);
+  // 60 characters at most, whole ones: an emoji is never cut in half
+  const long = projectFolderName('😀'.repeat(70), '2026-10-13T08:00:00Z');
+  assert.equal([...long.slice(11)].length, 60);
+  assert.equal(/[\uD800-\uDBFF]$/.test(long), false);
+  // a day that cannot be read is today's
+  assert.match(projectFolderName('Tides', 'not a date'), /^\d{4}-\d{2}-\d{2} Tides$/);
+});
+
+test('a new film lives in a folder named after it; a second of the same name gets (2); old folders tidy up in place', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frametell-folders-'));
+  try {
+    const studio = new Studio({ dataDir, config: memoryConfig({ defaults: { model: 'anthropic/x' } as Config['defaults'] }), linkProjects: false });
+    const day = new Date().toISOString().slice(0, 10);
+    const a = studio.createProject({ topic: 'tides', title: '潮汐: 第一集' }, [], { start: false });
+    const b = studio.createProject({ topic: 'tides', title: '潮汐: 第一集' }, [], { start: false });
+    assert.equal(path.basename(studio.projectDir(a.id)), `${day} 潮汐 第一集`);
+    assert.equal(path.basename(studio.projectDir(b.id)), `${day} 潮汐 第一集 (2)`);
+    assert.notEqual(a.id, b.id);
+    // the id is still the film's, whatever its folder is called
+    assert.equal(JSON.parse(fs.readFileSync(path.join(studio.projectDir(a.id), '.studio', 'project.json'), 'utf8')).id, a.id);
+    assert.deepEqual(studio.projects().map((p) => p.id).sort(), [a.id, b.id].sort());
+    assert.equal(studio.tidyFolders().renamed, 0);
+
+    // a film made before readable names: its folder is its id, and tidying renames it to its day and title
+    const legacy = path.join(studio.projectsDir, '2026-10-11-abc123');
+    fs.mkdirSync(path.join(legacy, '.studio'), { recursive: true });
+    fs.writeFileSync(path.join(legacy, '.studio', 'project.json'), JSON.stringify({ id: '2026-10-11-abc123', title: '旧片: 上', style: 'whiteboard', durationSec: 60, model: 'nowhere/none', runtime: 'pi', subtitles: true, materials: [], createdAt: '2026-10-11T04:00:00.000Z', updatedAt: '2026-10-11T04:00:00.000Z' }));
+    assert.deepEqual(studio.tidyFolders(), { renamed: 1, skipped: 0, failed: 0 });
+    assert.equal(path.basename(studio.projectDir('2026-10-11-abc123')), '2026-10-11 旧片 上');
+    assert.equal(fs.existsSync(legacy), false);
+    assert.equal(studio.project('2026-10-11-abc123').title, '旧片: 上');
+    // nothing left to do
+    assert.deepEqual(studio.tidyFolders(), { renamed: 0, skipped: 0, failed: 0 });
+
+    // a film being made keeps its old folder until it is done
+    const busy = path.join(studio.projectsDir, '2026-10-12-def456');
+    fs.mkdirSync(path.join(busy, '.studio'), { recursive: true });
+    fs.writeFileSync(path.join(busy, '.studio', 'project.json'), JSON.stringify({ id: '2026-10-12-def456', title: '正在画的', style: 'whiteboard', durationSec: 60, model: 'nowhere/none', runtime: 'pi', subtitles: true, materials: [], createdAt: '2026-10-12T04:00:00.000Z', updatedAt: '2026-10-12T04:00:00.000Z' }));
+    fs.writeFileSync(path.join(busy, '.studio', 'run.lock'), String(process.ppid));
+    assert.deepEqual(studio.tidyFolders(), { renamed: 0, skipped: 1, failed: 0 });
+    assert.equal(fs.existsSync(busy), true);
+    assert.equal(path.basename(studio.projectDir('2026-10-12-def456')), '2026-10-12-def456');
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
 
 test('a project can be deleted, but not while another process is making it, and only by its own id', () => {
@@ -170,7 +266,7 @@ test('a new film keeps its style notes and look, the look checked', async () => 
     const studio = new Studio({ dataDir, config: memoryConfig({ defaults: { model: 'anthropic/x' } as Config['defaults'] }) });
     const p = studio.createProject({ topic: '鲲鹏', styleNotes: '  - 留白多一点  ', look: { palette: { red: '#a8301f', nope: 'x' } } }, []);
     studio.stop(p.id);
-    const meta = JSON.parse(fs.readFileSync(path.join(studio.projectsDir, p.id, '.studio', 'project.json'), 'utf8'));
+    const meta = JSON.parse(fs.readFileSync(path.join(studio.projectDir(p.id), '.studio', 'project.json'), 'utf8'));
     assert.equal(meta.styleNotes, '- 留白多一点');
     assert.deepEqual(meta.look, { palette: { red: '#A8301F' } });
     await new Promise((r) => setTimeout(r, 50));   // the run createProject started ends before its folder goes
@@ -184,7 +280,7 @@ test('a new film\'s placeholder opening speaks the film\'s language until the di
     const script = (lang: 'zh' | 'en') => {
       const p = studio.createProject({ topic: 'tides', title: 'Tides', lang }, [], { start: false });
       const g: { SCRIPT?: { PAGES: { section: string; cues: (string | { t: string })[] }[] } } = {};
-      new Function('globalThis', fs.readFileSync(path.join(studio.projectsDir, p.id, 'script.js'), 'utf8'))(g);
+      new Function('globalThis', fs.readFileSync(path.join(studio.projectDir(p.id), 'script.js'), 'utf8'))(g);
       const [page] = g.SCRIPT!.PAGES;
       return [page.section, ...page.cues.map((c) => typeof c === 'string' ? c : c.t)];
     };
@@ -205,7 +301,7 @@ test('a new film keeps its brand, checked, and its files in assets/brand/: only 
         { file: '../evil.svg', kind: 'logo', name: 'x', note: '', w: 1, h: 1, alpha: true },
       ] },
     }, [], { start: false, brandFiles: [{ name: 'a1.svg', data: svg }, { name: '../evil.svg', data: svg }, { name: 'stray.png', data: svg }] });
-    const dir = path.join(studio.projectsDir, p.id);
+    const dir = studio.projectDir(p.id);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, '.studio', 'project.json'), 'utf8'));
     assert.deepEqual(meta.brand, { id: 'b1', name: 'Tidewise', tone: 'Calm.', assets: [{ file: 'a1.svg', kind: 'logo', name: 'Logo', note: 'the logo', w: 60, h: 20, alpha: true }] });
     assert.deepEqual(fs.readdirSync(path.join(dir, 'assets', 'brand')), ['a1.svg']);
@@ -221,7 +317,7 @@ test('a Studio not opened for brands ignores a brand brief and its files', () =>
     const studio = new Studio({ dataDir, config: memoryConfig({ defaults: { model: 'anthropic/x' } as Config['defaults'] }), linkProjects: false });
     const p = studio.createProject({ topic: 'tides', brand: { name: 'Tidewise', assets: [{ file: 'a1.svg', kind: 'logo', name: 'Logo', note: '', w: 60, h: 20, alpha: true }] } },
       [], { start: false, brandFiles: [{ name: 'a1.svg', data: new TextEncoder().encode('<svg/>') }] });
-    const dir = path.join(studio.projectsDir, p.id);
+    const dir = studio.projectDir(p.id);
     assert.equal(p.brand, undefined);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.studio', 'project.json'), 'utf8')).brand, undefined);
     assert.equal(fs.existsSync(path.join(dir, 'assets', 'brand')), false);
@@ -271,7 +367,7 @@ test('a preview serves only the project\'s own files and the installed engine, n
     assert.ok(mod);
     assert.ok(studio.projectFile('p1', `engine_modules/${mod}/package.json`));
     // the engine link repointed elsewhere: nothing under it is served
-    fs.rmSync(path.join(root, 'engine'));
+    fs.rmSync(path.join(root, 'engine'), { recursive: true, force: true });
     fs.symlinkSync(outside, path.join(root, 'engine'));
     assert.equal(studio.projectFile('p1', 'engine/secret.txt'), null);
   } finally { fs.rmSync(dataDir, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
@@ -408,6 +504,35 @@ test('a host hears every event of every run, with its project, and a host that t
   } finally { console.error = err; fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
 
+test('a panel hears the files a run names inside the film as paths relative to it (its folder is its day and title, not its id)', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frametell-relpaths-'));
+  try {
+    const id = '2026-11-05-abc000000001', now = new Date().toISOString();
+    // a film made since folders are titled: its folder is not its id, so a full path says nothing a panel can use
+    const dir = path.join(dataDir, 'projects', '2026-11-05 弓箭的发展史'), abs = (rel: string) => path.join(dir, rel);
+    fs.mkdirSync(path.join(dir, '.studio'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.studio', 'project.json'), JSON.stringify({ id, title: '弓箭的发展史', style: 'whiteboard', durationSec: 60, model: 'nowhere/none', runtime: 'pi', subtitles: true, materials: [], createdAt: now, updatedAt: now }));
+    fs.writeFileSync(path.join(dir, '.studio', 'state.json'), JSON.stringify({ stage: 'done' }));
+    const saved = { withSubs: '/Users/someone/Movies/弓箭的发展史-有字幕.mp4', noSubs: '/Users/someone/Movies/弓箭的发展史-无字幕.mp4' };
+    const events = [
+      { type: 'page', id: 'p01', status: 'ok', thumb: abs('out/snap/p01-thumb.jpg'), sheet: abs('out/snap/p01-r1.jpg') },
+      { type: 'done', video: abs('out/film-with-subtitles.mp4'), videoNoSubs: abs('out/film-no-subtitles.mp4'), duration: 3, saved },
+    ].map((e, i) => ({ ...e, seq: i + 1, at: i + 1 }));
+    fs.writeFileSync(path.join(dir, '.studio', 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const heard: LoggedEvent[] = [];
+    const off = new Studio({ dataDir, config: memoryConfig() }).subscribe(id, 0, (e) => heard.push(e));
+    off();   // the panel went away: a subscription left open keeps watching the log
+    assert.deepEqual(heard.map((e) => e.type), ['page', 'done']);
+    const page = heard[0] as Extract<LoggedEvent, { type: 'page' }>, done = heard[1] as Extract<LoggedEvent, { type: 'done' }>;
+    assert.equal(page.thumb, 'out/snap/p01-thumb.jpg');
+    assert.equal(page.sheet, 'out/snap/p01-r1.jpg');
+    assert.equal(done.video, 'out/film-with-subtitles.mp4');
+    assert.equal(done.videoNoSubs, 'out/film-no-subtitles.mp4');
+    // a copy outside the film (the export folder) is not the film's to rename
+    assert.deepEqual(done.saved, saved);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
 test('a run numbers on from the highest event logged, not the count of lines (a host rebuilt the log with a gap)', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frametell-maxseq-'));
   try {
@@ -450,8 +575,8 @@ test('a host can open a Studio that leaves every project folder as it is, and cr
     const studio = new Studio({ dataDir, config: memoryConfig({ keys: { anthropic: 'k' }, defaults: { model: 'anthropic/claude-opus-5-5' } as never }), linkProjects: false });
     const p = studio.createProject({ topic: 'tides' }, [], { start: false });
     assert.equal(studio.project(p.id).status, 'idle');
-    assert.ok(fs.existsSync(path.join(dataDir, 'projects', p.id, 'index.html')));
-    assert.equal(fs.existsSync(path.join(dataDir, 'projects', p.id, '.studio', 'events.jsonl')), false);
+    assert.ok(fs.existsSync(path.join(studio.projectDir(p.id), 'index.html')));
+    assert.equal(fs.existsSync(path.join(studio.projectDir(p.id), '.studio', 'events.jsonl')), false);
   } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
 
@@ -460,7 +585,7 @@ test('a run gives its project a history before any agent can touch it', async ()
   try {
     const studio = new Studio({ dataDir, config: memoryConfig({ defaults: { model: 'nowhere/none' } as never }) });
     const p = studio.createProject({ topic: 'tides' }, [], { start: false });
-    const dir = path.join(dataDir, 'projects', p.id);
+    const dir = studio.projectDir(p.id);
     fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
     await studio.start(p.id);   // no model here: the run stops at once, after making the history
     assert.ok(fs.statSync(path.join(dir, '.git')).isDirectory());

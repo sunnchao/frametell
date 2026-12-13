@@ -38,3 +38,20 @@ test('the export folder is kept as a full path; ~ is the home folder, a relative
   assert.throws(() => patchConfig(c, { exportDir: 'films' }), /完整路径|full path/);
   assert.equal(publicConfig({ ...c, exportDir: undefined }).exportDir, '');
 });
+
+test('the working folder is kept as a full path, and reported as where the films are now', async () => {
+  const { patchConfig, loadConfig, publicConfig } = await import('./config.js');
+  const os = await import('node:os'), path = await import('node:path');
+  const c = loadConfig();
+  assert.equal(patchConfig(c, { workDir: '~/Movies/帧言作品' }).workDir, path.join(os.homedir(), 'Movies/帧言作品'));
+  assert.equal(patchConfig(c, { workDir: '/tmp/work/' }).workDir, path.resolve('/tmp/work'));
+  assert.equal(patchConfig({ ...c, workDir: '/tmp/work' }, { workDir: '' }).workDir, undefined);
+  assert.throws(() => patchConfig(c, { workDir: 'films' }), /完整路径|full path/);
+  // the panel is told both the setting and the folder films are in now (the default when none was chosen)
+  const chosen = publicConfig({ ...c, workDir: '/tmp/work' }, '/data');
+  assert.equal(chosen.workDir, '/tmp/work');
+  assert.equal(chosen.projectsDir, '/tmp/work');
+  const fallback = publicConfig({ ...c, workDir: undefined }, '/data');
+  assert.equal(fallback.workDir, '');
+  assert.equal(fallback.projectsDir, path.join('/data', 'projects'));
+});

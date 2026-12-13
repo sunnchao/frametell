@@ -6,14 +6,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { Codex, type ThreadEvent } from '@openai/codex-sdk';
 import { imagesIn } from '../projectfs.js';
-import { addUsage, emptyUsage, proxyEnv, type AgentRuntime, type AgentSession, type SessionOptions, type StageInput, type TurnResult } from './types.js';
+import { addUsage, emptyUsage, proxyEnv, type AgentRuntime, type AgentSession, type SessionOptions, type StageInput, type Thinking, type TurnResult } from './types.js';
 
 export interface CodexRuntimeOptions {
   apiKey: string;
   /** OpenAI-compatible endpoint (e.g. a relay's /v1); omit for api.openai.com */
   baseUrl?: string;
   model: string;
-  effort?: 'low' | 'medium' | 'high';
+  /** the session's reasoning effort for every turn: max, the deepest level, by default */
+  effort?: Exclude<Thinking, 'off'>;
 }
 
 export function codexRuntime(o: CodexRuntimeOptions): AgentRuntime {
@@ -30,7 +31,7 @@ export function codexRuntime(o: CodexRuntimeOptions): AgentRuntime {
       const codex = o.baseUrl
         ? new Codex({ env, config: { model_provider: 'studio', model_providers: { studio: { name: 'Studio gateway', base_url: o.baseUrl, env_key: 'STUDIO_CODEX_KEY', wire_api: 'responses', supports_websockets: false } } } })
         : new Codex({ apiKey: o.apiKey, env });
-      const opts = { model: o.model, workingDirectory: s.cwd, skipGitRepoCheck: true, sandboxMode: 'workspace-write' as const, approvalPolicy: 'never' as const, networkAccessEnabled: false, modelReasoningEffort: o.effort ?? 'medium' };
+      const opts = { model: o.model, workingDirectory: s.cwd, skipGitRepoCheck: true, sandboxMode: 'workspace-write' as const, approvalPolicy: 'never' as const, networkAccessEnabled: false, modelReasoningEffort: o.effort ?? 'max' };
       const thread = resume ? codex.resumeThread(resume, opts) : codex.startThread(opts);
       let first = !resume;
       return {

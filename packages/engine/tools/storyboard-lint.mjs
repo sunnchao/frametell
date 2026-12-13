@@ -191,8 +191,12 @@ export function lintStoryboard(sb, { source = '' } = {}) {
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
-// run as a CLI (also through the project's engine/ link)
-if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+// run as a CLI (also through the project's engine/ link). argv[1] is this file only when run as one: a host that
+// imported this module leaves its own arguments there, a flag (--remote-debugging-port) included, and only a path that
+// exists is compared
+let entryPath = '';
+try { entryPath = process.argv[1] ? fs.realpathSync(process.argv[1]) : ''; } catch { /* not a path */ }
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
   let sb;
   try { sb = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { console.error(`cannot read ${file}: ${e.message}`); process.exit(2); }
   const src = opt('source') ? [opt('source')] : ['materials', 'script.js'];

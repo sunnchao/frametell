@@ -110,6 +110,23 @@ export interface NewProjectInput {
   brand?: BrandBrief;
 }
 
+/** a topic suggested for the new-video box: the line the user would type, and one line on why it works (or who it is for) */
+export interface Idea { title: string; angle: string }
+/** what the panel asks for when it wants a few topics: one short call, no project */
+export interface IdeasInput {
+  /** the model to think with ("provider/model-id"); absent: the user's saved default, else the recommended one they can run */
+  model?: string;
+  /** how many, 1–6 (default 4) */
+  count?: number;
+  /** the film's language */
+  lang?: Locale;
+  /** the film's length (default 60 s) */
+  durationSec?: number;
+  /** the film's style, by name, so the topics fit it */
+  style?: string;
+}
+export interface IdeasView { ideas: Idea[]; model: string }
+
 /** settings as clients see them: keys are masked hints, never the secrets */
 export interface PublicSettings {
   keys: Record<string, string>;
@@ -121,8 +138,8 @@ export interface PublicSettings {
   /** the proxy, password masked; '' when none */
   proxy: string;
   tts: { volcengine: string; elevenlabs: string };
-  /** the search engine in use ('' when none has a key) and each engine's keys, masked */
-  search: { provider: SearchProviderId | '' } & Record<SearchProviderId, string>;
+  /** the search engine in use ('' when none has a key), each engine's keys (masked), and the Tavily proxy's address ('' for the default) */
+  search: { provider: SearchProviderId | ''; hikariBaseUrl: string } & Record<SearchProviderId, string>;
   /** voices the user added by id (「我的音色」) */
   myVoices: VoiceChoice[];
   locale: LocalePref;
@@ -130,6 +147,10 @@ export interface PublicSettings {
   preferences: string;
   /** the folder exports are also copied into; '' when only the project's own out/ */
   exportDir: string;
+  /** the working folder the films are kept in; '' when the default one */
+  workDir: string;
+  /** where the films are kept now (the working folder when set, else the default `<data dir>/projects`) */
+  projectsDir: string;
   defaults: { model?: string; pageModel?: string; reviewModel?: string; researchModel?: string; runtime: RuntimeId; style: string; durationSec: number; voice?: VoiceChoice; subtitles: boolean; concurrency: number };
 }
 export interface SettingsPatch {
@@ -143,8 +164,8 @@ export interface SettingsPatch {
   /** '' removes the proxy */
   proxy?: string;
   tts?: { volcengine?: string; elevenlabs?: string };
-  /** the search engine ('' to pick the first with a key) and keys ('' removes one; several comma-separated) */
-  search?: Partial<{ provider: SearchProviderId | '' } & Record<SearchProviderId, string>>;
+  /** the search engine ('' to pick the first with a key), keys ('' removes one; several comma-separated), and the Tavily proxy's address ('' for the default) */
+  search?: Partial<{ provider: SearchProviderId | ''; hikariBaseUrl: string } & Record<SearchProviderId, string>>;
   /** 「我的音色」 renamed or with some removed (the whole list); a voice is added with addVoice, which checks it */
   myVoices?: VoiceChoice[];
   locale?: LocalePref;
@@ -152,8 +173,13 @@ export interface SettingsPatch {
   preferences?: string;
   /** a full path (~ allowed); '' removes it */
   exportDir?: string;
+  /** the working folder films are kept in: a full path (~ allowed), with the films there moved into it; '' returns to the default */
+  workDir?: string;
   defaults?: Partial<PublicSettings['defaults']>;
 }
+
+/** what tidying the films' folders did: renamed to a readable name, skipped because the film is being made, failed */
+export interface FolderTidy { renamed: number; skipped: number; failed: number }
 
 /** an event as logged and streamed: the director's event plus its sequence number and time */
 export type LoggedEvent = StudioEvent & { seq: number; at: number };

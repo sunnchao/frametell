@@ -84,8 +84,11 @@ export function measure(file, { subBand = 0.15 } = {}) {
   return { file, duration: info.duration, gates, report, red: gates.some((g) => g.level === 'red') };
 }
 
-// run as a CLI (also through the project's engine/ link)
-if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+// run as a CLI (also through the project's engine/ link). argv[1] is this file only when run as one: a host that
+// imported this module leaves its own arguments there, a flag included, and only a path that exists is compared
+let entryPath = '';
+try { entryPath = process.argv[1] ? fs.realpathSync(process.argv[1]) : ''; } catch { /* not a path */ }
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
   const file = process.argv[2];
   const i = process.argv.indexOf('--sub-band');
   let res;

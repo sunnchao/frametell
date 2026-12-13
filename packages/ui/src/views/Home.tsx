@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown, FileText, Globe, Loader2, NotebookPen, Paperclip, Settings2, X } from 'lucide-react';
-import { client, hosted, type PublicSettings } from '../lib/client';
+import { ArrowRight, ChevronDown, FileText, Globe, Loader2, NotebookPen, Paperclip, Settings2, Sparkles, X } from 'lucide-react';
+import { client, hosted, type Idea, type PublicSettings } from '../lib/client';
 import { go, useLoad, useVoices } from '../lib/hooks';
 import { STYLE_SWATCH, styleLabel } from '../lib/styles';
 import { intlTag, t, useT } from '../i18n';
@@ -61,6 +61,12 @@ export function Home({ openSettings, prefsStamp }: { openSettings: (section?: st
   const [error, setError] = useState<string>();
   const [drag, setDrag] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const topicBox = useRef<HTMLTextAreaElement>(null);
+  // 「帮我想几个话题」: a few lines from the user's model to pick from, so the box is never blank. Asked for, never automatic
+  const [ideas, setIdeas] = useState<Idea[]>();
+  const [ideasBusy, setIdeasBusy] = useState(false);
+  const [ideasError, setIdeasError] = useState<string>();
+  const canIdeas = !!client.ideas && !hosted;
 
   const noModel = models.data && !models.data.models.length;
   const modelId = model ?? settings.data?.defaults.model ?? (models.data?.default ? `${models.data.default.provider}/${models.data.default.id}` : undefined);
@@ -134,6 +140,21 @@ export function Home({ openSettings, prefsStamp }: { openSettings: (section?: st
 
   const current = (styles.data || []).find((s) => s.id === styleId);
   const via = route(settings.data, modelId);
+  /** ask the user's own model for a few topics that fit this film: its language, length and style */
+  const askIdeas = async () => {
+    if (!client.ideas || ideasBusy) return;
+    setIdeasBusy(true); setIdeasError(undefined); setIdeas(undefined);
+    try {
+      const r = await client.ideas({ ...(modelId ? { model: modelId } : {}), count: 4, lang: filmLang, durationSec: duration, ...(current ? { style: styleLabel(current).name } : {}) });
+      setIdeas(r.ideas);
+    } catch (e) { setIdeasError((e as Error).message); }
+    finally { setIdeasBusy(false); }
+  };
+  /** a chosen topic goes into the box; anything already written stays above it */
+  const pickIdea = (x: Idea) => {
+    setTopic((cur) => (cur.trim() ? `${cur.trimEnd()}\n${x.title}` : x.title));
+    requestAnimationFrame(() => topicBox.current?.focus());
+  };
   const addModel = async (provider: string, id: string) => {
     const cur = settings.data?.models?.[provider] ?? [];
     if (!cur.includes(id)) await client.updateSettings({ models: { [provider]: [...cur, id] } });
@@ -153,7 +174,7 @@ export function Home({ openSettings, prefsStamp }: { openSettings: (section?: st
         onDrop={(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}>
         <div className={`relative rounded-t-2xl border-b border-line px-5 pb-4 pt-5 transition-colors duration-150 ${drag ? 'bg-accent-soft/60' : ''}`}>
           <label htmlFor="topic" className="sr-only">{t('home.topicLabel')}</label>
-          <textarea id="topic" value={topic} onChange={(e) => setTopic(e.target.value)} rows={3} autoFocus
+          <textarea id="topic" ref={topicBox} value={topic} onChange={(e) => setTopic(e.target.value)} rows={3} autoFocus
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) start(); }}
             placeholder={t('home.topicPlaceholder')}
             className="block w-full resize-none bg-transparent text-[15px] leading-relaxed text-ink outline-none placeholder:text-ink-3" />
@@ -173,8 +194,44 @@ export function Home({ openSettings, prefsStamp }: { openSettings: (section?: st
                 <Globe size={13} aria-hidden /> {t('home.web')}
               </button>
             )}
+            {canIdeas && (
+              <button type="button" className="fs-chip disabled:pointer-events-none disabled:opacity-50" onClick={() => void askIdeas()} disabled={!modelId || ideasBusy}
+                title={!modelId ? t('home.hintModel') : t('home.ideas.buttonTitle')}>
+                {ideasBusy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Sparkles size={13} aria-hidden />} {t('home.ideas.button')}
+              </button>
+            )}
             {!files.length && <span className="text-[12px] text-ink-3">{t(hosted ? 'home.formatsHosted' : 'home.formats')}</span>}
           </div>
+          {canIdeas && (ideasBusy || !!ideasError || !!ideas) && (
+            <section className="mt-3 rounded-xl border border-line bg-paper-2/50" aria-label={t('home.ideas.label')}>
+              <header className="flex items-center gap-1.5 px-3 pb-1 pt-2.5 text-[11.5px] text-ink-3">
+                <Sparkles size={12} className="text-accent-ink" aria-hidden />
+                <span className="font-medium text-ink-2">{t('home.ideas.label')}</span>
+                {!ideasBusy && (
+                  <span className="ml-auto flex items-center gap-0.5">
+                    <button type="button" onClick={() => void askIdeas()} className="rounded-md px-1.5 py-0.5 text-accent-ink transition-colors hover:bg-ink/[0.06]">{t('home.ideas.again')}</button>
+                    <button type="button" onClick={() => { setIdeas(undefined); setIdeasError(undefined); }} aria-label={t('home.ideas.close')} title={t('home.ideas.close')}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-ink/[0.08] hover:text-ink"><X size={12} aria-hidden /></button>
+                  </span>
+                )}
+              </header>
+              {ideasBusy
+                ? <p className="flex items-center gap-1.5 px-3 pb-2.5 text-[12px] text-ink-3" role="status"><Loader2 size={12} className="animate-spin" aria-hidden />{t('home.ideas.thinking')}</p>
+                : ideasError
+                  ? <p className="px-3 pb-2.5 text-[12px] text-seal" role="alert">{ideasError}</p>
+                  : <ul className="grid gap-0.5 px-1.5 pb-1.5 sm:grid-cols-2">
+                      {ideas!.map((x) => (
+                        <li key={x.title}>
+                          <button type="button" onClick={() => pickIdea(x)} title={t('home.ideas.use')}
+                            className="flex w-full flex-col items-start gap-0.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-accent-soft/70 focus-visible:bg-accent-soft/70 focus-visible:outline-none">
+                            <span className="text-[13px] leading-snug text-ink">{x.title}</span>
+                            {x.angle && <span className="text-[11.5px] leading-snug text-ink-3">{x.angle}</span>}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>}
+            </section>
+          )}
           <input ref={input} type="file" multiple accept={ACCEPT} className="sr-only" aria-label={t('home.chooseFiles')} onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
           <AssetStrip items={assets} onAdd={() => assetInput.current?.click()} onRemove={removeAsset} />
           <input ref={assetInput} type="file" multiple accept={ASSET_ACCEPT} className="sr-only" tabIndex={-1} aria-label={t('assets.home.add')} onChange={(e) => { addAssets([...(e.target.files || [])]); e.target.value = ''; }} />

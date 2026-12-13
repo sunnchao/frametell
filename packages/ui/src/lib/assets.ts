@@ -39,7 +39,7 @@ export async function makeThumb(f: File): Promise<Blob | undefined> {
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = 'xhigh';
     ctx.drawImage(bmp, 0, 0, w, h);
     const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/webp', 0.86));
     // a browser without a WebP encoder answers with a PNG: still a small copy, and the hosts take PNG too

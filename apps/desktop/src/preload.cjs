@@ -15,13 +15,24 @@ contextBridge.exposeInMainWorld('studioBridge', {
   env: () => call('env'),
   styles: () => call('styles'),
   models: () => call('models'),
+  // a few topics for the new-video box, from the user's own model
+  ideas: (input) => call('ideas', input),
   voices: () => call('voices'),
   addVoice: (input) => call('addVoice', input),
   projects: async () => (await call('projects')).map(withBase),
   project: async (id) => withBase(await call('project', id)),
-  createProject: async (input, files) => {
+  /** the folder this film is kept in (its day and title) */
+  projectDir: (id) => call('projectDir', id),
+  /** rename the folders of films made before readable names; a film being made is skipped */
+  tidyFolders: () => call('tidyFolders'),
+  createProject: async (input, files, assets) => {
     const list = await Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
-    return withBase(await call('createProject', input, list));
+    // the user's pictures (素材) given with the film: their bytes, their small copy and their note, as the HTTP client sends them
+    const pics = await Promise.all((assets ?? []).map(async (a) => ({
+      name: a.file.name, data: new Uint8Array(await a.file.arrayBuffer()),
+      ...(a.thumb ? { thumb: new Uint8Array(await a.thumb.arrayBuffer()) } : {}), ...(a.note ? { note: a.note } : {}),
+    })));
+    return withBase(await call('createProject', input, list, pics.length ? { assets: pics } : {}));
   },
   start: (id) => call('start', id),
   approve: (id, feedback) => call('approve', id, feedback),
@@ -31,6 +42,14 @@ contextBridge.exposeInMainWorld('studioBridge', {
   moveProject: (id, group) => call('moveProject', id, group),
   say: (id, text, refs) => call('say', id, text, refs),
   attach: async (id, file) => call('attach', id, file.name, new Uint8Array(await file.arrayBuffer())),
+  // the film's own pictures (素材): the list, and one kept, renamed or removed
+  assets: (id) => call('assets', id),
+  addAsset: async (id, file, o = {}) => call('addAsset', id, {
+    name: o.name || file.name, data: new Uint8Array(await file.arrayBuffer()),
+    ...(o.thumb ? { thumb: new Uint8Array(await o.thumb.arrayBuffer()) } : {}), ...(o.note ? { note: o.note } : {}),
+  }),
+  updateAsset: (id, file, patch) => call('updateAsset', id, file, patch),
+  removeAsset: (id, file) => call('removeAsset', id, file),
   timeline: (id) => call('timeline', id),
   frames: (id, times) => call('frames', id, times),
   export: (id) => call('export', id),
@@ -57,5 +76,9 @@ contextBridge.exposeInMainWorld('studioBridge', {
   fileUrl: (p, rel) => `studio://app/p/${p.id}/` + rel.split('/').map(encodeURIComponent).join('/'),
   platform: process.platform,
   reveal: (file) => ipcRenderer.invoke('studio:reveal', file),
+  // the film's folder in Finder / Explorer
+  revealProject: async (id) => ipcRenderer.invoke('studio:reveal', await call('projectDir', id)),
+  // a folder opened in Finder / Explorer (the working folder, or one inside it)
+  openFolder: (dir) => ipcRenderer.invoke('studio:openFolder', dir),
   pickFolder: (current) => ipcRenderer.invoke('studio:pickFolder', current),
 });
